@@ -5,7 +5,17 @@ declare(strict_types=1);
  * - /api/*       -> PHP API (api/routes.php)
  * - everything else -> serve the built React app (public/) with SPA fallback
  * Static files that exist on disk are served directly by Apache (.htaccess).
+ *
+ * This file doubles as the router for PHP's built-in server (used by the
+ * Vite dev proxy on port 8000):  php -S 127.0.0.1:8000 index.php
  */
+if (php_sapi_name() === 'cli-server') {
+    // Let the built-in server serve real static files (e.g. /public/assets/...).
+    $staticPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+    if ($staticPath !== '/' && is_file(__DIR__ . $staticPath) && !str_ends_with($staticPath, '.php')) {
+        return false;
+    }
+}
 require_once __DIR__ . '/api/factory.php';
 
 $svc = build_services();

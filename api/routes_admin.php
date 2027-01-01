@@ -306,7 +306,7 @@ function route_request_admin(array $svc, array $user, string $method, string $pa
             elseif ($result['mime'] === 'image/gif') imagegif($canvas);
             else imagejpeg($canvas, null, 82);
             $thumbB64 = base64_encode((string)ob_get_clean());
-            imagedestroy($canvas); imagedestroy($img);
+            $canvas = null; $img = null; // imagedestroy() deprecated/no-op since PHP 8.5
         }
         r_ok($app, [
             'original_size' => strlen($up['bytes']),

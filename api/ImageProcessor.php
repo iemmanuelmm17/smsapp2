@@ -106,13 +106,13 @@ final class ImageProcessor
             }
             imagecopyresampled($canvas, $src, 0, 0, 0, 0, $cw, $ch, $sw, $sh);
             $encoded = $this->encode($canvas, $mime);
-            imagedestroy($canvas);
+            $canvas = null; // release GD image (imagedestroy() is a deprecated no-op since PHP 8.5)
             if ($encoded === null) continue;
             $best = ['bytes' => $encoded, 'width' => $cw, 'height' => $ch, 'resized' => ($cw !== $sw || $ch !== $sh || strlen($encoded) !== strlen($bytes))];
             if (strlen($encoded) <= $maxBytes) { $best['fits'] = true; break; }
             $best['fits'] = false;
         }
-        imagedestroy($src);
+        $src = null;
         if ($best === null) {
             return ['ok' => false, 'error' => "We couldn't prepare that photo for sending. Please try a different image.", 'mime' => $mime, 'width' => $w, 'height' => $h, 'size' => strlen($bytes), 'animated' => false, 'resized' => false];
         }

@@ -159,7 +159,7 @@ function r_parse_csv(string $bytes): array
     $stream = fopen('php://memory', 'r+');
     fwrite($stream, $bytes);
     rewind($stream);
-    while (($line = fgetcsv($stream)) !== false) {
+    while (($line = fgetcsv($stream, null, ',', '"', '')) !== false) { // explicit escape '' is required on PHP 8.5+
         $rows[] = array_map(fn($v) => Util::deneutralizeCell((string)$v), $line);
     }
     fclose($stream);
@@ -262,8 +262,8 @@ function r_download(App $app, string $path, string $filename, string $mime): voi
 function r_csv_bytes(array $headers, array $rows): string
 {
     $stream = fopen('php://memory', 'r+');
-    fputcsv($stream, array_map(fn($h) => Util::neutralizeCell($h), $headers));
-    foreach ($rows as $r) fputcsv($stream, array_map(fn($v) => Util::neutralizeCell($v), $r));
+    fputcsv($stream, array_map(fn($h) => Util::neutralizeCell($h), $headers), ',', '"', '');
+    foreach ($rows as $r) fputcsv($stream, array_map(fn($v) => Util::neutralizeCell($v), $r), ',', '"', '');
     rewind($stream);
     $out = stream_get_contents($stream);
     fclose($stream);

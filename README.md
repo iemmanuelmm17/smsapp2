@@ -109,7 +109,20 @@ npm install
 npm run build
 ```
 
-Output goes to `../public/` with relative asset paths, so it works under `/smsapp2/`. (`npm run dev` is available for development; it proxies `/api` to `127.0.0.1:8000`.)
+Output goes to `../public/` with relative asset paths, so it works under `/smsapp2/`.
+
+For frontend development, `npm run dev` (run it **inside `frontend/`**) starts Vite on port 5173 and proxies `/api` to a PHP backend. You must run **both** servers — in two terminals:
+
+```powershell
+# Terminal 1 — project root (D:\www\smsapp2 in the example below), keep running:
+php -S 127.0.0.1:8000 index.php
+
+# Terminal 2 — frontend folder:
+cd frontend
+npm run dev
+```
+
+Then open http://localhost:5173/. The proxy target can be changed with `SMS_API_PROXY` (see `frontend/.env.example`) — e.g. point it at XAMPP Apache (`http://127.0.0.1/smsapp2`) instead of `php -S`.
 
 ## Configuration
 
@@ -140,6 +153,7 @@ The public docs don’t fully specify a few payloads, so they’re isolated behi
 
 ## Troubleshooting
 
+- **“502 Bad Gateway” on the login page (Vite dev mode, `ECONNREFUSED 127.0.0.1:8000` in the `npm run dev` terminal):** the frontend dev server started, but the PHP backend it proxies `/api` to is not running. Either (a) start it as in “Rebuilding the frontend” above — `php -S 127.0.0.1:8000 index.php` in the project root, kept running in its own terminal — or (b) skip Vite dev entirely and open the XAMPP/Apache URL (e.g. `http://localhost/smsapp2/` or `http://112.198.136.174/smsapp2/`), where Apache runs PHP itself and no port 8000 is needed.
 - Something fails in the UI? You’ll see a plain-language message with a short **reference code**. An admin can look it up under **Admin → Error logs** (search the ref) — passwords, tokens and message bodies are redacted there.
 - **Admin → Settings** shows a “Setup needs attention” banner listing config problems (missing keys, etc.).
 - Signed-out loops? Clear cookies for the site; check `PUBLIC_BASE_URL` matches how you open the app.
