@@ -2,12 +2,23 @@
 // All URLs are relative to the app path (works under /smsapp2/ on XAMPP).
 
 export const APP_BASE: string = (() => {
-  const p = window.location.pathname;
+  let p = window.location.pathname;
   const idx = p.indexOf('/src/'); // vite dev safety
-  let base = idx > 0 ? p.slice(0, idx + 1) : p;
-  if (base.endsWith('index.php')) base = base.slice(0, base.length - 'index.php'.length);
-  if (!base.endsWith('/')) base += '/';
-  return base;
+  if (idx > 0) p = p.slice(0, idx + 1);
+  // Strip entry filenames: /smsapp2/index.php, /smsapp2/public/index.html
+  if (p.endsWith('/index.html') || p.endsWith('/index.php')) {
+    p = p.slice(0, p.lastIndexOf('/') + 1);
+  }
+  // The built SPA lives in public/ under the app root, but the API is at the
+  // app root — e.g. /smsapp2/public/index.html must map to /smsapp2/ so calls
+  // go to /smsapp2/api/... (not /smsapp2/public/index.html/api/...).
+  if (p.endsWith('/public/')) {
+    p = p.slice(0, p.length - 'public/'.length);
+  } else if (p.endsWith('/public')) {
+    p = p.slice(0, p.length - 'public'.length);
+  }
+  if (!p.endsWith('/')) p += '/';
+  return p;
 })();
 
 export function apiUrl(path: string): string {

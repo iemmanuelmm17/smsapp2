@@ -57,10 +57,16 @@ $publicDir = __DIR__ . '/public';
 $indexFile = $publicDir . '/index.html';
 if (is_file($indexFile)) {
     // Let Apache serve real static assets under /public directly; this branch
-    // is the SPA fallback for app routes.
+    // is the SPA fallback for app routes. The built HTML references assets as
+    // ./assets/... relative to public/, but this file may be served from the
+    // app root (/smsapp2/) — there ./assets/ would resolve to missing files
+    // (white screen). Rewrite to absolute app-root paths so assets load from
+    // any serving depth.
     security_headers();
     header('Content-Type: text/html; charset=utf-8');
-    readfile($indexFile);
+    $html = (string)file_get_contents($indexFile);
+    $assetPrefix = $scriptDir . '/public/assets/';
+    echo str_replace('./assets/', $assetPrefix, $html);
     exit;
 }
 

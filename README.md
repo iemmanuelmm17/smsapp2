@@ -154,6 +154,7 @@ The public docs don’t fully specify a few payloads, so they’re isolated behi
 ## Troubleshooting
 
 - **“502 Bad Gateway” on the login page (Vite dev mode, `ECONNREFUSED 127.0.0.1:8000` in the `npm run dev` terminal):** the frontend dev server started, but the PHP backend it proxies `/api` to is not running. Either (a) start it as in “Rebuilding the frontend” above — `php -S 127.0.0.1:8000 index.php` in the project root, kept running in its own terminal — or (b) skip Vite dev entirely and open the XAMPP/Apache URL (e.g. `http://localhost/smsapp2/` or `http://112.198.136.174/smsapp2/`), where Apache runs PHP itself and no port 8000 is needed.
+- **White screen at the app URL, or login requests going to `.../public/index.html/api/...`:** open the canonical app-root URL (`http://localhost/smsapp2/`), not the built file directly (`/public/index.html`) — asset and API paths are relative to the app root. After pulling an update, hard-refresh with Ctrl+F5 so the browser loads the new JS bundle.
 - Something fails in the UI? You’ll see a plain-language message with a short **reference code**. An admin can look it up under **Admin → Error logs** (search the ref) — passwords, tokens and message bodies are redacted there.
 - **Admin → Settings** shows a “Setup needs attention” banner listing config problems (missing keys, etc.).
 - Signed-out loops? Clear cookies for the site; check `PUBLIC_BASE_URL` matches how you open the app.
