@@ -123,26 +123,66 @@ function route_request_admin(array $svc, array $user, string $method, string $pa
         return true;
     }
     if ($path === 'api/admin/ns/users' && $method === 'GET') {
-        $rows = $pdo->query("SELECT nu.*, nd.domain AS domain_name FROM ns_users nu JOIN ns_domains nd ON nd.id=nu.domain_id ORDER BY nd.domain, nu.ns_user LIMIT 1000")->fetchAll();
-        r_ok($app, array_map(fn($u) => [
-            'id' => (int)$u['id'], 'domain_id' => (int)$u['domain_id'], 'domain' => $u['domain_name'],
-            'ns_user' => $u['ns_user'], 'display_name' => $u['display_name'], 'email' => $u['email'],
-        ], $rows));
+        $where = []; $params = [];
+        $domainId = (int)($_GET['domain_id'] ?? 0);
+        if ($domainId > 0) { $where[] = 'nu.domain_id=?'; $params[] = $domainId; }
+        $q = trim((string)($_GET['q'] ?? ''));
+        if ($q !== '') {
+            $where[] = '(nu.ns_user LIKE ? OR nu.display_name LIKE ? OR nu.email LIKE ? OR nd.domain LIKE ?)';
+            $like = '%' . $q . '%';
+            array_push($params, $like, $like, $like, $like);
+        }
+        $page = max(1, (int)($_GET['page'] ?? 1));
+        $perPage = min(1000, max(1, (int)($_GET['per_page'] ?? 50)));
+        $whereSql = $where ? 'WHERE ' . implode(' AND ', $where) : '';
+        $cs = $pdo->prepare("SELECT COUNT(*) FROM ns_users nu JOIN ns_domains nd ON nd.id=nu.domain_id {$whereSql}");
+        $cs->execute($params);
+        $total = (int)$cs->fetchColumn();
+        $offset = ($page - 1) * $perPage;
+        $s = $pdo->prepare("SELECT nu.*, nd.domain AS domain_name FROM ns_users nu JOIN ns_domains nd ON nd.id=nu.domain_id {$whereSql} ORDER BY nd.domain, nu.ns_user, nu.id LIMIT {$perPage} OFFSET {$offset}");
+        $s->execute($params);
+        r_ok($app, [
+            'items' => array_map(fn($u) => [
+                'id' => (int)$u['id'], 'domain_id' => (int)$u['domain_id'], 'domain' => $u['domain_name'],
+                'ns_user' => $u['ns_user'], 'display_name' => $u['display_name'], 'email' => $u['email'],
+            ], $s->fetchAll()),
+            'total' => $total, 'page' => $page, 'per_page' => $perPage,
+            'pages' => max(1, (int)ceil($total / $perPage)),
+        ]);
         return true;
     }
     if ($path === 'api/admin/ns/numbers' && $method === 'GET') {
-        $rows = $pdo->query(
-            "SELECT sn.*, nd.domain AS domain_name, nu.ns_user FROM sms_numbers sn
-             LEFT JOIN ns_domains nd ON nd.id=sn.domain_id LEFT JOIN ns_users nu ON nu.id=sn.ns_user_id
-             ORDER BY sn.number_e164 LIMIT 2000"
-        )->fetchAll();
-        r_ok($app, array_map(fn($n) => [
-            'id' => (int)$n['id'], 'number' => $n['number_e164'], 'label' => $n['label'],
-            'domain_id' => $n['domain_id'] ? (int)$n['domain_id'] : null, 'domain' => $n['domain_name'] ?? '',
-            'ns_user_id' => $n['ns_user_id'] ? (int)$n['ns_user_id'] : null, 'ns_user' => $n['ns_user'] ?? '',
-            'carrier' => $n['carrier'], 'application' => $n['application'], 'dest' => $n['dest'],
-            'mms_capable' => (bool)$n['mms_capable'], 'is_active' => (bool)$n['is_active'],
-        ], $rows));
+        $where = []; $params = [];
+        $domainId = (int)($_GET['domain_id'] ?? 0);
+        if ($domainId > 0) { $where[] = 'sn.domain_id=?'; $params[] = $domainId; }
+        $q = trim((string)($_GET['q'] ?? ''));
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $digits = (string)preg_replace('/\D+/', '', $q);
+            $where[] = '(sn.number_e164 LIKE ? OR sn.number_e164 LIKE ? OR sn.label LIKE ? OR sn.carrier LIKE ? OR sn.dest LIKE ? OR nu.ns_user LIKE ? OR nd.domain LIKE ?)';
+            array_push($params, $like, '%' . ($digits !== '' ? $digits : $q) . '%', $like, $like, $like, $like, $like);
+        }
+        $page = max(1, (int)($_GET['page'] ?? 1));
+        $perPage = min(1000, max(1, (int)($_GET['per_page'] ?? 50)));
+        $whereSql = $where ? 'WHERE ' . implode(' AND ', $where) : '';
+        $fromSql = 'FROM sms_numbers sn LEFT JOIN ns_domains nd ON nd.id=sn.domain_id LEFT JOIN ns_users nu ON nu.id=sn.ns_user_id';
+        $cs = $pdo->prepare("SELECT COUNT(*) {$fromSql} {$whereSql}");
+        $cs->execute($params);
+        $total = (int)$cs->fetchColumn();
+        $offset = ($page - 1) * $perPage;
+        $s = $pdo->prepare("SELECT sn.*, nd.domain AS domain_name, nu.ns_user {$fromSql} {$whereSql} ORDER BY nd.domain, sn.number_e164, sn.id LIMIT {$perPage} OFFSET {$offset}");
+        $s->execute($params);
+        r_ok($app, [
+            'items' => array_map(fn($n) => [
+                'id' => (int)$n['id'], 'number' => $n['number_e164'], 'label' => $n['label'],
+                'domain_id' => $n['domain_id'] ? (int)$n['domain_id'] : null, 'domain' => $n['domain_name'] ?? '',
+                'ns_user_id' => $n['ns_user_id'] ? (int)$n['ns_user_id'] : null, 'ns_user' => $n['ns_user'] ?? '',
+                'carrier' => $n['carrier'], 'application' => $n['application'], 'dest' => $n['dest'],
+                'mms_capable' => (bool)$n['mms_capable'], 'is_active' => (bool)$n['is_active'],
+            ], $s->fetchAll()),
+            'total' => $total, 'page' => $page, 'per_page' => $perPage,
+            'pages' => max(1, (int)ceil($total / $perPage)),
+        ]);
         return true;
     }
     if (preg_match('#^api/admin/ns/numbers/(\d+)$#', $path, $m) && $method === 'PUT') {
@@ -393,12 +433,12 @@ function route_request_admin(array $svc, array $user, string $method, string $pa
     // ---- Error logs ----
     if ($path === 'api/admin/error-logs' && $method === 'GET') {
         $where = ['1=1']; $params = [];
-        if (!empty($_GET['level'])) { $where[] = 'level=?'; $params[] = $_GET['level']; }
-        if (!empty($_GET['user_id'])) { $where[] = 'app_user_id=?'; $params[] = (int)$_GET['user_id']; }
-        if (!empty($_GET['action'])) { $where[] = 'action LIKE ?'; $params[] = '%' . $_GET['action'] . '%'; }
-        if (!empty($_GET['q'])) { $where[] = '(summary LIKE ? OR detail LIKE ? OR ref_id LIKE ?)'; $q = '%' . $_GET['q'] . '%'; $params[] = $q; $params[] = $q; $params[] = $q; }
-        if (!empty($_GET['from'])) { $where[] = 'created_at>=?'; $params[] = $_GET['from']; }
-        if (!empty($_GET['to'])) { $where[] = 'created_at<=?'; $params[] = $_GET['to']; }
+        if (!empty($_GET['level'])) { $where[] = 'el.level=?'; $params[] = $_GET['level']; }
+        if (!empty($_GET['user_id'])) { $where[] = 'el.app_user_id=?'; $params[] = (int)$_GET['user_id']; }
+        if (!empty($_GET['action'])) { $where[] = 'el.action LIKE ?'; $params[] = '%' . $_GET['action'] . '%'; }
+        if (!empty($_GET['q'])) { $where[] = '(el.summary LIKE ? OR el.detail LIKE ? OR el.ref_id LIKE ?)'; $q = '%' . $_GET['q'] . '%'; $params[] = $q; $params[] = $q; $params[] = $q; }
+        if (!empty($_GET['from'])) { $where[] = 'el.created_at>=?'; $params[] = $_GET['from']; }
+        if (!empty($_GET['to'])) { $where[] = 'el.created_at<=?'; $params[] = $_GET['to']; }
         $limit = min(200, max(1, (int)($_GET['limit'] ?? 100)));
         $s = $pdo->prepare("SELECT el.*, u.email AS user_email FROM error_logs el LEFT JOIN users u ON u.id=el.app_user_id WHERE " . implode(' AND ', $where) . " ORDER BY el.id DESC LIMIT {$limit}");
         $s->execute($params);

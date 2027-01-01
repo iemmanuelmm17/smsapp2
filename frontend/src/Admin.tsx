@@ -15,6 +15,8 @@ interface NsNumber {
   mms_capable: boolean; is_active: boolean;
 }
 interface NsUser { id: number; domain_id: number; domain: string; ns_user: string; display_name: string; email: string }
+interface NsDomain { id: number; domain: string; description: string }
+interface Paged<T> { items: T[]; total: number; page: number; per_page: number; pages: number }
 
 function ResultBox({ data, error }: { data: unknown; error?: string }) {
   if (error) return <div className="auth-error" role="alert">{error}</div>;
@@ -131,8 +133,8 @@ function UsersAdmin() {
     try {
       const [u, n, ns] = await Promise.all([
         api.get<AdminUser[]>('api/admin/users'),
-        api.get<NsNumber[]>('api/admin/ns/numbers').catch(() => [] as NsNumber[]),
-        api.get<NsUser[]>('api/admin/ns/users').catch(() => [] as NsUser[]),
+        api.get<Paged<NsNumber>>('api/admin/ns/numbers?per_page=1000').then((r) => r?.items ?? []).catch(() => [] as NsNumber[]),
+        api.get<Paged<NsUser>>('api/admin/ns/users?per_page=1000').then((r) => r?.items ?? []).catch(() => [] as NsUser[]),
       ]);
       setUsers(Array.isArray(u) ? u : []);
       setAllNumbers(Array.isArray(n) ? n : []);
@@ -322,7 +324,9 @@ function UsersAdmin() {
 function NumbersAdmin() {
   const [numbers, setNumbers] = useState<NsNumber[]>([]);
   const [nsUsers, setNsUsers] = useState<NsUser[]>([]);
+  const [domains, setDomains] = useState<NsDomain[]>([]);
   const [loading, setLoading] = useState(true);
+  const [busyList, setBusyList] = useState(false);
   const [editing, setEditing] = useState<NsNumber | null>(null);
   const [label, setLabel] = useState('');
   const [nsUserId, setNsUserId] = useState('');
@@ -330,20 +334,44 @@ function NumbersAdmin() {
   const [mmsCap, setMmsCap] = useState(true);
   const [busy, setBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState('');
+  // Server-side filtering + pagination
+  const [domainId, setDomainId] = useState('');
+  const [search, setSearch] = useState('');
+  const [debSearch, setDebSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(50);
+  const [total, setTotal] = useState(0);
+  const [pages, setPages] = useState(1);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  useEffect(() => { setPage(1); }, [domainId, debSearch, perPage]);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    setBusyList(true);
     try {
-      const [n, u] = await Promise.all([
-        api.get<NsNumber[]>('api/admin/ns/numbers'),
-        api.get<NsUser[]>('api/admin/ns/users').catch(() => [] as NsUser[]),
-      ]);
-      setNumbers(Array.isArray(n) ? n : []);
-      setNsUsers(Array.isArray(u) ? u : []);
+      const qs = new URLSearchParams();
+      if (domainId) qs.set('domain_id', domainId);
+      if (debSearch) qs.set('q', debSearch);
+      qs.set('page', String(page));
+      qs.set('per_page', String(perPage));
+      const r = await api.get<Paged<NsNumber>>(`api/admin/ns/numbers?${qs.toString()}`);
+      setNumbers(Array.isArray(r.items) ? r.items : []);
+      setTotal(r.total ?? 0);
+      setPages(r.pages ?? 1);
+      if (r.pages && page > r.pages) setPage(r.pages);
     } catch (e) { toast(friendlyError(e, 'We couldn’t load numbers.'), 'error'); }
-    finally { setLoading(false); }
-  }, []);
+    finally { setBusyList(false); setLoading(false); }
+  }, [domainId, debSearch, page, perPage]);
   useEffect(() => { void load(); }, [load]);
+
+  // Domains (filter dropdown) + NS users (edit dropdown) load once.
+  useEffect(() => {
+    api.get<NsDomain[]>('api/admin/ns/domains').then((d) => setDomains(Array.isArray(d) ? d : [])).catch(() => { /* ignore */ });
+    api.get<Paged<NsUser>>('api/admin/ns/users?per_page=1000').then((r) => setNsUsers(r?.items ?? [])).catch(() => { /* ignore */ });
+  }, []);
 
   const syncRef = async () => {
     setSyncBusy('ref');
@@ -381,13 +409,36 @@ function NumbersAdmin() {
   return (
     <>
       <div className="flex-gap mb">
-        <span className="help-text">{numbers.length} number(s) known locally. A number can be sent from only when it has a NetSapiens user linked.</span>
+        <span className="help-text">{total} number(s) known locally. A number can be sent from only when it has a NetSapiens user linked.</span>
         <span className="spacer" />
         <button type="button" className="btn btn-secondary" disabled={syncBusy === 'ref'} onClick={() => void syncRef()}>{syncBusy === 'ref' ? 'Syncing…' : '↻ Sync reference data'}</button>
         <button type="button" className="btn btn-secondary" disabled={syncBusy === 'threads'} onClick={() => void syncThreads()}>{syncBusy === 'threads' ? 'Starting…' : '↻ Sync all threads'}</button>
       </div>
-      {numbers.length === 0 ? (
+      <div className="flex-gap mb" role="search">
+        <label className="small muted">Search
+          <input type="search" value={search} placeholder="Number, label, carrier, NS user…" aria-label="Search numbers"
+            onChange={(e) => setSearch(e.target.value)} style={{ width: 260, marginLeft: 8 }} />
+        </label>
+        <label className="small muted">Domain
+          <select value={domainId} onChange={(e) => setDomainId(e.target.value)} aria-label="Filter by domain" style={{ width: 'auto', marginLeft: 8 }}>
+            <option value="">All domains</option>
+            {domains.map((d) => <option key={d.id} value={d.id}>{d.domain}</option>)}
+          </select>
+        </label>
+        <label className="small muted">Per page
+          <select value={perPage} onChange={(e) => setPerPage(Number(e.target.value))} aria-label="Rows per page" style={{ width: 'auto', marginLeft: 8 }}>
+            {[25, 50, 100, 200].map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        {(domainId || search) && (
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => { setSearch(''); setDomainId(''); }}>Clear filters</button>
+        )}
+        {busyList && <span className="small muted"><span className="spinner" aria-hidden="true" /> Loading…</span>}
+      </div>
+      {total === 0 && !domainId && !debSearch ? (
         <EmptyState title="No numbers yet" text="Press “Sync reference data” to pull domains, users and SMS numbers from NetSapiens." action={<button type="button" className="btn btn-primary" onClick={() => void syncRef()}>Sync reference data</button>} />
+      ) : numbers.length === 0 ? (
+        <EmptyState title="No numbers match" text="No local numbers match that search or domain filter. Try a different number fragment, label, carrier or domain — or clear the filters." action={<button type="button" className="btn btn-primary" onClick={() => { setSearch(''); setDomainId(''); }}>Clear filters</button>} />
       ) : (
         <div className="table-wrap">
           <table>
@@ -406,6 +457,14 @@ function NumbersAdmin() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {total > 0 && (
+        <div className="flex-gap mt" aria-label="Numbers pagination">
+          <button type="button" className="btn btn-sm btn-secondary" disabled={page <= 1 || busyList} onClick={() => setPage((p) => Math.max(1, p - 1))}>← Previous</button>
+          <span className="small muted">Page {page} of {pages} · {total} total</span>
+          <button type="button" className="btn btn-sm btn-secondary" disabled={page >= pages || busyList} onClick={() => setPage((p) => Math.min(pages, p + 1))}>Next →</button>
         </div>
       )}
 

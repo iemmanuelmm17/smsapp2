@@ -349,6 +349,39 @@ ok(is_array(data($r)), 'admin error logs endpoint works');
 $r = call('GET', 'api/admin/dashboard', null, $tokAdmin);
 ok(($r['json']['data']['totals']['users'] ?? 0) >= 3, 'admin dashboard works');
 
+// Error-logs filters (regression: unqualified created_at collided with the users join)
+$r = call('GET', 'api/admin/error-logs?from=2020-01-01&to=2030-01-01&level=error&q=x', null, $tokAdmin);
+ok(is_array(data($r)), 'error-logs accepts date/level/search filters without ambiguity');
+
+// NS numbers: pagination + domain filter + search
+$svcN = freshSvc();
+$pdoN = $svcN['app']->pdo;
+$domain2Id = (int)$pdoN->query("SELECT id FROM ns_domains WHERE domain='second.example'")->fetchColumn();
+if (!$domain2Id) {
+    $pdoN->prepare("INSERT INTO ns_domains(domain, description) VALUES('second.example','Second')")->execute();
+    $domain2Id = (int)$pdoN->lastInsertId();
+}
+$insNum = $pdoN->prepare("INSERT INTO sms_numbers(id, number_e164, domain_id, ns_user_id, carrier, mms_capable, dest) VALUES(?,?,?,?,?,?,?)");
+$insNum->execute([603, '+639173333333', $domainId, 501, 'Fake', 1, '1000']);
+$insNum->execute([604, '+639174444444', $domain2Id, null, 'OtherTel', 0, '']);
+$insNum->execute([605, '+639175555555', $domain2Id, null, 'OtherTel', 1, '']);
+$r = call('GET', 'api/admin/ns/numbers?per_page=2&page=1', null, $tokAdmin);
+$d = data($r);
+ok(($d['total'] ?? 0) >= 5 && count($d['items'] ?? []) === 2, 'ns numbers paginate with total');
+$page1Ids = array_column($d['items'] ?? [], 'id');
+$r = call('GET', 'api/admin/ns/numbers?per_page=2&page=2', null, $tokAdmin);
+$page2Ids = array_column(data($r)['items'] ?? [], 'id');
+ok($page1Ids !== [] && count(array_intersect($page1Ids, $page2Ids)) === 0, 'ns numbers pages are disjoint');
+$r = call('GET', "api/admin/ns/numbers?domain_id={$domain2Id}", null, $tokAdmin);
+$d = data($r);
+ok(($d['total'] ?? 0) === 2 && count($d['items'] ?? []) === 2, 'ns numbers filter by domain');
+$r = call('GET', 'api/admin/ns/numbers?q=OtherTel', null, $tokAdmin);
+ok((data($r)['total'] ?? 0) === 2, 'ns numbers search matches carrier');
+$r = call('GET', 'api/admin/ns/numbers?q=9174444', null, $tokAdmin);
+ok((data($r)['total'] ?? 0) === 1, 'ns numbers search matches number digits');
+$r = call('GET', 'api/admin/ns/users?q=1000', null, $tokAdmin);
+ok((data($r)['total'] ?? 0) >= 1, 'ns users search works with envelope');
+
 @unlink($tmpFile); @unlink($csvFile); @unlink($bulkFile); @unlink($testDb);
 echo "\n=== routes: {$pass} passed, {$fail} failed ===\n";
 if ($failures) { echo "Failures:\n - " . implode("\n - ", $failures) . "\n"; }
