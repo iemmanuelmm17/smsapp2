@@ -33,6 +33,15 @@ final class Database
         foreach (array_filter(array_map('trim', explode(";\n", $sql))) as $stmt) {
             if ($stmt !== '') $this->pdo->exec($stmt);
         }
+        // Idempotent upgrades for databases created by older versions.
+        $this->addColumnIfMissing('users', 'time_format', "TEXT NOT NULL DEFAULT '12'");
+        $this->addColumnIfMissing('messages', 'delivered_at', 'TEXT');
+        $this->addColumnIfMissing('messages', 'read_at', 'TEXT');
+        $this->addColumnIfMissing('scheduled_messages', 'recurrence', "TEXT NOT NULL DEFAULT 'none'");
+        $this->addColumnIfMissing('scheduled_messages', 'recurrence_until', 'TEXT');
+        $this->addColumnIfMissing('scheduled_messages', 'recurrence_count', 'INTEGER NOT NULL DEFAULT 0');
+        $this->addColumnIfMissing('scheduled_messages', 'recurrence_anchor_day', 'INTEGER NOT NULL DEFAULT 0');
+        $this->ensureScheduledPausedStatus();
         // Probe FTS5 availability; search falls back to LIKE when missing.
         try {
             $this->pdo->exec("INSERT INTO messages_fts(rowid, body) VALUES (999999999, 'probe')");
@@ -40,6 +49,44 @@ final class Database
             $this->ftsAvailable = true;
         } catch (Throwable) {
             $this->ftsAvailable = false;
+        }
+    }
+
+    private function addColumnIfMissing(string $table, string $column, string $definition): void
+    {
+        foreach ($this->pdo->query("PRAGMA table_info({$table})")->fetchAll() as $col) {
+            if (($col['name'] ?? '') === $column) return;
+        }
+        $this->pdo->exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+    }
+
+    /** SQLite cannot alter a CHECK constraint, so rebuild scheduled_messages once to allow 'paused'. */
+    private function ensureScheduledPausedStatus(): void
+    {
+        $row = $this->pdo->query("SELECT sql FROM sqlite_master WHERE type='table' AND name='scheduled_messages'")->fetch();
+        if (!$row || str_contains((string)$row['sql'], "'paused'")) return;
+        $this->pdo->exec('BEGIN IMMEDIATE');
+        try {
+            $this->pdo->exec("CREATE TABLE scheduled_messages_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, app_user_id INTEGER NOT NULL REFERENCES users(id),
+              conversation_id INTEGER REFERENCES conversations(id), sms_number_id INTEGER NOT NULL REFERENCES sms_numbers(id),
+              to_number TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', media_id INTEGER REFERENCES media(id),
+              send_type TEXT NOT NULL DEFAULT 'sms', run_at_utc TEXT NOT NULL, timezone TEXT NOT NULL DEFAULT 'Asia/Manila',
+              status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','processing','sent','failed','cancelled','paused')),
+              recurrence TEXT NOT NULL DEFAULT 'none', recurrence_until TEXT, recurrence_count INTEGER NOT NULL DEFAULT 0, recurrence_anchor_day INTEGER NOT NULL DEFAULT 0,
+              claim_token TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
+              result_message_ids TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )");
+            $this->pdo->exec("INSERT INTO scheduled_messages_new(id,app_user_id,conversation_id,sms_number_id,to_number,body,media_id,send_type,run_at_utc,timezone,status,recurrence,recurrence_until,recurrence_count,recurrence_anchor_day,claim_token,attempts,last_error,result_message_ids,created_at,updated_at)
+              SELECT id,app_user_id,conversation_id,sms_number_id,to_number,body,media_id,send_type,run_at_utc,timezone,status,recurrence,recurrence_until,recurrence_count,recurrence_anchor_day,claim_token,attempts,last_error,result_message_ids,created_at,updated_at FROM scheduled_messages");
+            $this->pdo->exec('DROP TABLE scheduled_messages');
+            $this->pdo->exec('ALTER TABLE scheduled_messages_new RENAME TO scheduled_messages');
+            $this->pdo->exec('CREATE INDEX IF NOT EXISTS idx_sched_due ON scheduled_messages(status, run_at_utc)');
+            $this->pdo->exec('COMMIT');
+        } catch (Throwable) {
+            try { $this->pdo->exec('ROLLBACK'); } catch (Throwable) {}
+            throw new RuntimeException('Scheduled-messages upgrade failed; no data was changed.');
         }
     }
 
@@ -52,6 +99,7 @@ CREATE TABLE IF NOT EXISTS users (
   display_name TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('super_admin','user')),
   is_active INTEGER NOT NULL DEFAULT 1, timezone TEXT NOT NULL DEFAULT 'Asia/Manila',
+  time_format TEXT NOT NULL DEFAULT '12',
   browser_notifications INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')), last_login_at TEXT
 );
@@ -127,7 +175,7 @@ CREATE TABLE IF NOT EXISTS messages (
   from_number TEXT NOT NULL DEFAULT '', to_number TEXT NOT NULL DEFAULT '',
   from_ns_user_id INTEGER REFERENCES ns_users(id), sent_by_app_user_id INTEGER REFERENCES users(id),
   segments INTEGER NOT NULL DEFAULT 0, encoding TEXT NOT NULL DEFAULT '',
-  sent_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  sent_at TEXT NOT NULL, delivered_at TEXT, read_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(ns_message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv_time ON messages(conversation_id, sent_at);
@@ -171,7 +219,8 @@ CREATE TABLE IF NOT EXISTS scheduled_messages (
   conversation_id INTEGER REFERENCES conversations(id), sms_number_id INTEGER NOT NULL REFERENCES sms_numbers(id),
   to_number TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', media_id INTEGER REFERENCES media(id),
   send_type TEXT NOT NULL DEFAULT 'sms', run_at_utc TEXT NOT NULL, timezone TEXT NOT NULL DEFAULT 'Asia/Manila',
-  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','processing','sent','failed','cancelled')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','processing','sent','failed','cancelled','paused')),
+  recurrence TEXT NOT NULL DEFAULT 'none', recurrence_until TEXT, recurrence_count INTEGER NOT NULL DEFAULT 0, recurrence_anchor_day INTEGER NOT NULL DEFAULT 0,
   claim_token TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
   result_message_ids TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))

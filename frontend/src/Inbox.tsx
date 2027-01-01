@@ -3,8 +3,8 @@ import { api, apiUrl, getCsrf } from './api';
 import type { Contact, Conversation, Folder, MediaRef, Message, SmsNumber, Template } from './api';
 import { useApp } from './context';
 import type { ComposePreset } from './context';
-import { EmptyState, Field, MediaImage, MediaMeta, Modal, SegmentMeter, Skeleton, SpinnerBlock, StatusIcon, friendlyError, toast } from './components';
-import { bytesLabel, countSegments, debounce, fmtDateTime, fmtTime, normalizeE164Client, prettyPhone, sameDay, timeAgo, tzOptions } from './util';
+import { EmptyState, Field, MediaImage, MediaMeta, Modal, SchedulePresets, ScheduleTimeWarning, SegmentMeter, Skeleton, SpinnerBlock, StatusIcon, friendlyError, toast } from './components';
+import { bytesLabel, checkScheduledWall, countSegments, dayKeyInTz, dayLabel, debounce, fmtDateTime, fmtTime, listTimeLabel, normalizeE164Client, parseUtc, prettyPhone, tzOptions } from './util';
 
 const EMOJIS = ['😀', '🙂', '😊', '🙏', '👍', '🎉', '❤️', '✅'];
 
@@ -22,16 +22,6 @@ async function postSend(path: string, body: unknown): Promise<{ status: number; 
 
 function clientId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function listTime(utc: string | null): string {
-  if (!utc) return '';
-  const now = new Date().toISOString();
-  if (sameDay(utc, now)) return fmtTime(utc);
-  const d = new Date(utc.replace(' ', 'T') + 'Z');
-  const yesterday = new Date(Date.now() - 86400000).toISOString();
-  if (sameDay(utc, yesterday)) return 'Yesterday';
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 // ---------------- Composer ----------------
@@ -59,9 +49,13 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
   const [schedule, setSchedule] = useState(false);
   const [runAt, setRunAt] = useState('');
   const [runTz, setRunTz] = useState(app.user?.timezone || 'Asia/Manila');
+  const [recurrenceOn, setRecurrenceOn] = useState(false);
+  const [recurrence, setRecurrence] = useState('daily');
+  const [recUntil, setRecUntil] = useState('');
   const [busy, setBusy] = useState(false);
   const [toError, setToError] = useState('');
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [contactsLoading, setContactsLoading] = useState(false);
   const [showContacts, setShowContacts] = useState(false);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -100,11 +94,13 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
     if (!isNew) return;
     let alive = true;
     const t = setTimeout(async () => {
+      if (alive) setContactsLoading(true);
       try {
         const q = to.trim();
         const list = await api.get<Contact[]>(`api/contacts?limit=8${q ? '&q=' + encodeURIComponent(q) : ''}`);
         if (alive) setContacts(Array.isArray(list) ? list : []);
       } catch { if (alive) setContacts([]); }
+      finally { if (alive) setContactsLoading(false); }
     }, 300);
     return () => { alive = false; clearTimeout(t); };
   }, [to, isNew]);
@@ -145,10 +141,10 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
     const e164 = conversationId ? (fixedTo ?? '') : resolvedTo();
     if (!e164) { setToError('Please enter a valid mobile number (with country code).'); toast('Please enter a valid mobile number.', 'error'); return false; }
     if (!runAt) { toast('Please pick a date and time for this message.', 'error'); return false; }
-    const when = new Date(runAt);
-    if (!(when instanceof Date) || isNaN(when.getTime()) || when.getTime() <= Date.now()) {
-      toast('That time is in the past. Please choose a future time.', 'error'); return false;
-    }
+    const schedCheck = checkScheduledWall(runAt, runTz);
+    if (schedCheck.gap) { toast('That clock time doesn’t exist in ' + runTz + ' (the clocks jump forward that day). Please pick a time after the jump.', 'error'); return false; }
+    if (schedCheck.past || !schedCheck.utcIso) { toast('That time is in the past. Please choose a future time.', 'error'); return false; }
+    const when = new Date(schedCheck.utcIso);
     try {
       await api.post('api/scheduled', {
         conversation_id: conversationId ?? null,
@@ -159,8 +155,10 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
         mode: media ? mediaMode : 'sms',
         run_at_local: runAt,
         timezone: runTz,
+        recurrence: recurrenceOn ? recurrence : 'none',
+        recurrence_until: recurrenceOn && recUntil ? recUntil : null,
       });
-      toast(`Scheduled for ${fmtDateTime(when.toISOString(), runTz)}. We’ll send it then — even if you’re offline.`, 'success');
+      toast(`Scheduled for ${fmtDateTime(when.toISOString(), runTz, app.hourCycle)} (${runTz})${recurrenceOn ? ' and repeating' : ''}. We’ll send it then — even if you’re offline.`, 'success');
       return true;
     } catch (e) { toast(friendlyError(e), 'error'); return false; }
   }
@@ -220,11 +218,14 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
     } finally { setBusy(false); }
   };
 
-  const canSend = !disabledReason && !busy && (media !== null || body.trim() !== '') && (schedule ? !!runAt : true) && (isNew ? to.trim() !== '' : true);
+  const wallCheck = schedule && runAt ? checkScheduledWall(runAt, runTz) : null;
+  const scheduleInvalid = schedule && (!runAt || !wallCheck || wallCheck.past || wallCheck.gap);
+  const recurrenceLabel = recurrence === 'weekdays' ? 'on weekdays' : recurrence === 'monthly' ? 'monthly' : 'daily';
+  const canSend = !disabledReason && !busy && (media !== null || body.trim() !== '') && (schedule ? !scheduleInvalid : true) && (isNew ? to.trim() !== '' : true);
   const seg = countSegments(body);
 
   return (
-    <div className="composer">
+    <div className={`composer${schedule ? ' composer-scheduled' : ''}`}>
       {isNew && (
         <div className="form-grid" style={{ marginBottom: 8 }}>
           <Field label="From (your SMS number)">
@@ -244,8 +245,11 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
                 onBlur={() => setTimeout(() => setShowContacts(false), 180)}
                 aria-label="Recipient mobile number"
               />
-              {showContacts && contacts.length > 0 && (
+              {showContacts && (contactsLoading || contacts.length > 0) && (
                 <div className="dropdown-panel left" style={{ top: 'calc(100% + 4px)', width: '100%' }} role="listbox" aria-label="Contact suggestions">
+                  {contactsLoading && contacts.length === 0 && (
+                    <div className="notif-item"><span className="spinner" aria-hidden="true" /> Searching contacts…</div>
+                  )}
                   {contacts.map((c) => (
                     <button key={c.id} type="button" className="notif-item" role="option" aria-selected="false"
                       onMouseDown={(e) => { e.preventDefault(); setTo(c.phone_cell); setToName(`${c.first_name} ${c.last_name}`.trim()); setShowContacts(false); }}>
@@ -290,6 +294,9 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
 
       {schedule && schedulable && (
         <div className="schedule-box">
+          <div style={{ flexBasis: '100%' }}>
+            <SchedulePresets value={runAt} onChange={setRunAt} timezone={runTz} />
+          </div>
           <Field label="Send on">
             <input type="datetime-local" value={runAt} onChange={(e) => setRunAt(e.target.value)} aria-label="Scheduled date and time" />
           </Field>
@@ -298,7 +305,26 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
               {tzOptions(app.user?.timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
             </select>
           </Field>
-          <span className="help-text">We’ll send it automatically at that time, once.</span>
+          <span className="help-text">Automatically at that time{recurrenceOn ? `, then ${recurrenceLabel}` : ', once'}.</span>
+          <div style={{ flexBasis: '100%' }}>
+            <ScheduleTimeWarning wall={runAt} timezone={runTz} userTimezone={app.user?.timezone} />
+            <label className="check-row" style={{ marginTop: 4 }}>
+              <input type="checkbox" checked={recurrenceOn} onChange={(e) => setRecurrenceOn(e.target.checked)} />
+              <span>Repeat this message</span>
+            </label>
+            {recurrenceOn && (
+              <div className="flex-gap" style={{ marginTop: 4 }}>
+                <select value={recurrence} onChange={(e) => setRecurrence(e.target.value)} aria-label="Repeat pattern" style={{ width: 'auto' }}>
+                  <option value="daily">Every day</option>
+                  <option value="weekdays">Weekdays (Mon–Fri)</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+                <label className="small muted">until (optional)
+                  <input type="date" value={recUntil} onChange={(e) => setRecUntil(e.target.value)} aria-label="Repeat until date" style={{ width: 'auto', marginLeft: 6 }} />
+                </label>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -336,6 +362,13 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
 
       {disabledReason ? <div className="banner banner-warn" style={{ borderRadius: 10, marginBottom: 8 }}>{disabledReason}</div> : null}
 
+      {schedule && (
+        <div className={`scheduled-pin ${wallCheck?.past || wallCheck?.gap ? 'pin-warn' : ''}`} role="status">
+          🕐 {runAt && wallCheck?.utcIso && !wallCheck.past && !wallCheck.gap ? (
+            <>Scheduled — sends <strong>{fmtDateTime(wallCheck.utcIso, runTz, app.hourCycle)}</strong> ({runTz}) automatically. Not sent yet.</>
+          ) : runAt ? 'This scheduled time needs attention — see the warning above.' : 'Scheduling — pick a time above first. This will not send instantly.'}
+        </div>
+      )}
       <div className="composer-row">
         <div className="composer-input">
           <textarea
@@ -394,6 +427,7 @@ function ConversationView({ conversationId }: { conversationId: number }) {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const lastReadPostedFor = useRef<number>(0);
@@ -497,7 +531,6 @@ function ConversationView({ conversationId }: { conversationId: number }) {
   }
 
   const otherNum = app.numbers.find((n) => n.id === conv.sms_number_id);
-  let lastDay = '';
 
   return (
     <>
@@ -560,29 +593,69 @@ function ConversationView({ conversationId }: { conversationId: number }) {
             <p>Say hello below — it’ll show up here right away.</p>
           </div>
         )}
-        {messages.map((m) => {
-          const dayChanged = !sameDay(m.sent_at, lastDay || m.sent_at) || lastDay === '';
-          if (dayChanged) lastDay = m.sent_at;
+        {messages.map((m, idx) => {
+          const prev = messages[idx - 1];
+          const dayChanged = !prev || dayKeyInTz(prev.sent_at, app.user?.timezone) !== dayKeyInTz(m.sent_at, app.user?.timezone);
+          const next = messages[idx + 1];
+          const gapMs = next ? parseUtc(next.sent_at).getTime() - parseUtc(m.sent_at).getTime() : Infinity;
+          const endOfRun = !next || next.direction !== m.direction
+            || dayKeyInTz(next.sent_at, app.user?.timezone) !== dayKeyInTz(m.sent_at, app.user?.timezone)
+            || gapMs > 120 * 60000;
           const hideCaption = !!(m.media && m.body.trim() === 'media');
+          const expanded = expandedId === m.id;
+          const toggle = () => setExpandedId(expanded ? null : m.id);
+          const userTzLabel = app.user?.timezone || 'local';
           return (
             <React.Fragment key={m.id}>
               {dayChanged && (
-                <div className="day-chip"><span>{new Date(m.sent_at.replace(' ', 'T') + 'Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</span></div>
+                <div className="day-chip"><span>{dayLabel(m.sent_at, app.user?.timezone)}</span></div>
               )}
               <div className={`msg-row ${m.direction === 'out' ? 'out' : 'in'}`}>
-                <div className="bubble">
-                  {m.media && (m.media.unavailable
-                    ? <MediaImage media={m.media} />
-                    : <MediaImage media={m.media} />)}
+                <div
+                  className="bubble bubble-tappable"
+                  role="button" tabIndex={0} aria-expanded={expanded}
+                  aria-label={`Message at ${fmtDateTime(m.sent_at, app.user?.timezone, app.hourCycle)}. Activate for exact delivery times.`}
+                  title="Tap to see exact times"
+                  onClick={toggle}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } }}
+                >
+                  {m.media && (
+                    <span onClick={(e) => e.stopPropagation()}>
+                      <MediaImage media={m.media} />
+                    </span>
+                  )}
                   {m.body && !hideCaption ? <div className="bubble-text">{m.body}</div> : null}
                   {m.media && !m.media.unavailable && <MediaMeta media={m.media} />}
                   {m.media && !m.media.unavailable && (
-                    <div className="small"><a href={m.media.download_url} download>⬇ Download photo</a></div>
+                    <div className="small" onClick={(e) => e.stopPropagation()}><a href={m.media.download_url} download>⬇ Download photo</a></div>
                   )}
-                  <div className="bubble-meta">
-                    <span>{fmtTime(m.sent_at)}</span>
-                    {m.direction === 'out' && <StatusIcon status={m.status} onRetry={m.status === 'failed' ? () => void retry(m) : undefined} />}
-                  </div>
+                  {(m.direction === 'out' || endOfRun || expanded) && (
+                    <div className="bubble-meta">
+                      {endOfRun && <span>{fmtTime(m.sent_at, app.user?.timezone, app.hourCycle)}</span>}
+                      {m.direction === 'out' && (
+                        <span onClick={(e) => e.stopPropagation()}>
+                          <StatusIcon status={m.status} onRetry={m.status === 'failed' ? () => void retry(m) : undefined} />
+                        </span>
+                      )}
+                      <span className="expand-hint" aria-hidden="true" title="Tap for exact times">{expanded ? '▾' : 'ⓘ'}</span>
+                    </div>
+                  )}
+                  {expanded && (
+                    <div className="msg-details" onClick={(e) => e.stopPropagation()}>
+                      <div><span>Sent</span><strong>{fmtDateTime(m.sent_at, app.user?.timezone, app.hourCycle)} ({userTzLabel})</strong></div>
+                      {m.direction === 'out' ? (
+                        <>
+                          <div><span>Status</span><strong>{m.status}{m.status_raw && m.status_raw.toLowerCase() !== m.status.toLowerCase() ? ` (${m.status_raw})` : ''}</strong></div>
+                          <div><span>Delivered</span><strong>{m.delivered_at ? fmtDateTime(m.delivered_at, app.user?.timezone, app.hourCycle) : 'Not reported yet'}</strong></div>
+                          <div><span>Read</span><strong>{m.read_at ? fmtDateTime(m.read_at, app.user?.timezone, app.hourCycle) : 'Not reported yet'}</strong></div>
+                        </>
+                      ) : (
+                        <div><span>Received</span><strong>{fmtDateTime(m.sent_at, app.user?.timezone, app.hourCycle)} ({userTzLabel})</strong></div>
+                      )}
+                      {m.segments > 0 && <div><span>Length</span><strong>{m.segments} segment{m.segments === 1 ? '' : 's'} ({m.encoding})</strong></div>}
+                      <div className="small muted">Delivery times show when NetSapiens first reported them.</div>
+                    </div>
+                  )}
                   {m.direction === 'out' && m.sent_by && (
                     <div className="sent-by">Sent by {m.sent_by.name}</div>
                   )}
@@ -760,7 +833,7 @@ export default function Inbox({ conversationId }: { conversationId: number | nul
                   <span className="conv-main">
                     <span className="conv-top">
                       <span className="conv-name">{c.pinned ? <span className="pin-icon" title="Pinned">📌 </span> : null}{c.name || prettyPhone(c.remote_number)}</span>
-                      <span className={`conv-time ${c.unread > 0 ? 'unread' : ''}`}>{listTime(c.last_message_at)}</span>
+                      <span className={`conv-time ${c.unread > 0 ? 'unread' : ''}`}>{listTimeLabel(c.last_message_at, app.user?.timezone, app.hourCycle)}</span>
                       {c.unread > 0 ? <span className="unread-badge" aria-label={`${c.unread} unread`}>{c.unread}</span> : null}
                     </span>
                     <span className={`conv-preview ${c.unread > 0 ? 'unread' : ''}`} style={{ display: 'block' }}>

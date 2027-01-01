@@ -105,18 +105,20 @@ export function normalizeUser(u: unknown): User | null {
     display_name: typeof r.display_name === 'string' ? r.display_name : '',
     role: typeof r.role === 'string' && r.role ? r.role : 'user',
     timezone: typeof r.timezone === 'string' && r.timezone ? r.timezone : 'Asia/Manila',
+    time_format: r.time_format === '24' ? '24' : '12',
     browser_notifications: !!r.browser_notifications,
   };
 }
 
 // ---------- Types ----------
-export interface User { id: number; email: string; display_name: string; role: string; timezone: string; browser_notifications: boolean }
+export interface User { id: number; email: string; display_name: string; role: string; timezone: string; time_format: string; browser_notifications: boolean }
 export interface SmsNumber { id: number; number: string; label: string; domain: string; ns_user: string; ns_user_name: string; carrier: string; mms_capable: boolean; email_enabled: boolean; ready_to_send: boolean }
 export interface MediaRef { id: number; mime: string; size: number; width: number; height: number; name: string; unavailable: boolean; animated: boolean; url: string; download_url: string }
 export interface Message {
   id: number; client_id?: string | null; conversation_id: number; direction: 'in' | 'out'; type: string;
   body: string; status: string; status_raw: string; media: MediaRef | null;
   from_number: string; to_number: string; sent_at: string; sent_by: { id: number; name: string } | null;
+  delivered_at: string | null; read_at: string | null;
   segments: number; encoding: string;
 }
 export interface Conversation {
@@ -143,7 +145,7 @@ export interface Contact {
 export interface Scheduled {
   id: number; conversation_id: number | null; sms_number_id: number; from_number: string;
   to_number: string; name: string; body: string; media_id: number | null; send_type: string;
-  run_at_utc: string; timezone: string; status: string; last_error: string; created_at: string; mine: boolean;
+  run_at_utc: string; timezone: string; recurrence: string; recurrence_until: string | null; status: string; last_error: string; created_at: string; mine: boolean;
 }
 export interface AutoRule {
   id: number; sms_number_id: number; number: string; name: string; message: string; enabled: boolean;

@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, downloadFile } from './api';
 import type { AppConfig, AutoRule, Contact, Folder, Scheduled, Template } from './api';
 import { useApp } from './context';
-import { EmptyState, Field, Modal, SegmentMeter, Skeleton, SpinnerBlock, friendlyError, toast } from './components';
-import { bytesLabel, fmtDateTime, normalizeE164Client, prettyPhone, tzOptions } from './util';
+import { EmptyState, Field, Modal, SchedulePresets, ScheduleTimeWarning, SegmentMeter, Skeleton, SpinnerBlock, friendlyError, toast } from './components';
+import { bytesLabel, checkScheduledWall, countdownLabel, fmtDateTime, normalizeE164Client, prettyPhone, setDateTimeDefaults, tzOptions, wallStringInTz } from './util';
 
 // ---------------- Dashboard ----------------
 interface DashData {
@@ -381,10 +381,13 @@ export function BulkPage() {
   const [campaignId, setCampaignId] = useState<number | null>(null);
   const [detail, setDetail] = useState<CampaignDetail | null>(null);
   const [campaigns, setCampaigns] = useState<Array<{ id: number; title: string; status: string; from_number: string; total_rows: number; created_at: string; summary: BulkSummary }>>([]);
+  const [campaignsLoading, setCampaignsLoading] = useState(true);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const loadCampaigns = useCallback(async () => {
+    setCampaignsLoading(true);
     try { const c = await api.get<typeof campaigns>('api/bulk'); setCampaigns(Array.isArray(c) ? c : []); } catch { /* ignore */ }
+    finally { setCampaignsLoading(false); }
   }, []);
   useEffect(() => { void loadCampaigns(); }, [loadCampaigns]);
 
@@ -557,7 +560,7 @@ export function BulkPage() {
 
       <div className="card">
         <h2>Past campaigns</h2>
-        {campaigns.length === 0 ? <p className="help-text">No campaigns yet. Your previews and sends will be listed here.</p> : (
+        {campaignsLoading && campaigns.length === 0 ? <Skeleton rows={2} /> : campaigns.length === 0 ? <p className="help-text">No campaigns yet. Your previews and sends will be listed here.</p> : (
           <div className="table-wrap" style={{ border: 0 }}>
             <table>
               <thead><tr><th>Campaign</th><th>From</th><th>Status</th><th>Recipients</th><th>Created</th><th /></tr></thead>
@@ -666,12 +669,15 @@ export function AutoRepliesPage() {
     catch (e) { toast(friendlyError(e), 'error'); }
   };
 
+  const [tBusy, setTBusy] = useState(false);
   const runTest = async () => {
     if (!tNumber || !tWhen) { toast('Please pick a number and a date/time to test.', 'error'); return; }
+    setTBusy(true);
     try {
       const res = await api.post<typeof tResult>('api/auto-replies/test', { sms_number_id: tNumber, datetime_local: tWhen, timezone: tTz, phone: tPhone || undefined });
       setTResult(res);
     } catch (e) { toast(friendlyError(e), 'error'); }
+    finally { setTBusy(false); }
   };
 
   const windowText = (r: AutoRule) => {
@@ -753,7 +759,7 @@ export function AutoRepliesPage() {
             <input type="text" value={tPhone} onChange={(e) => setTPhone(e.target.value)} placeholder="+63 …" />
           </Field>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => void runTest()}>Test this moment</button>
+        <button type="button" className="btn btn-primary" disabled={tBusy} onClick={() => void runTest()}>{tBusy ? 'Testing…' : 'Test this moment'}</button>
         {tResult && (
           <div className={tResult.would_fire ? 'auth-ok mt' : 'banner banner-info mt'} role="status" style={tResult.would_fire ? undefined : { borderRadius: 10 }}>
             {tResult.would_fire && tResult.rule ? (
@@ -830,12 +836,16 @@ export function ScheduledPage() {
   const app = useApp();
   const [list, setList] = useState<Scheduled[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<'upcoming' | 'all'>('upcoming');
+  const [filter, setFilter] = useState<'upcoming' | 'failed' | 'all'>('upcoming');
+  const [menuFor, setMenuFor] = useState<Scheduled | null>(null);
   const [editing, setEditing] = useState<Scheduled | null>(null);
   const [editBody, setEditBody] = useState('');
   const [editWhen, setEditWhen] = useState('');
   const [editTz, setEditTz] = useState(app.user?.timezone || 'Asia/Manila');
-  const [busy, setBusy] = useState(false);
+  const [editRec, setEditRec] = useState<'none' | 'daily' | 'weekdays' | 'monthly'>('none');
+  const [editRecUntil, setEditRecUntil] = useState('');
+  const [busy, setBusy] = useState('');
+  const [, setNowTick] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -848,42 +858,111 @@ export function ScheduledPage() {
     if (app.refreshTick === 0) return;
     void load();
   }, [app.refreshTick, load]);
+  // Keep countdowns fresh and pick up sends that happened in the background.
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      setNowTick((n) => n + 1);
+      if (!document.hidden) void load();
+    }, 60000);
+    return () => window.clearInterval(t);
+  }, [load]);
 
-  const shown = filter === 'upcoming' ? list.filter((s) => s.status === 'pending') : list;
+  const failedMine = list.filter((s) => s.status === 'failed' && s.mine);
+  const failedCount = list.filter((s) => s.status === 'failed').length;
+  const upcomingCount = list.filter((s) => s.status === 'pending' || s.status === 'paused').length;
+  const shown = filter === 'upcoming'
+    ? list.filter((s) => s.status === 'pending' || s.status === 'paused')
+    : filter === 'failed'
+      ? list.filter((s) => s.status === 'failed')
+      : list;
+
+  const act = async (s: Scheduled, action: string, okMsg: string) => {
+    setBusy(`${action}:${s.id}`);
+    try {
+      await api.post(`api/scheduled/${s.id}/${action}`, {});
+      toast(okMsg, 'success');
+      setMenuFor(null);
+      void load();
+    } catch (e) { toast(friendlyError(e), 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const retryAll = async () => {
+    setBusy('retry-all');
+    let ok = 0;
+    for (const s of failedMine) {
+      try { await api.post(`api/scheduled/${s.id}/retry`, {}); ok++; } catch { /* keep going */ }
+    }
+    toast(ok ? `${ok} message${ok === 1 ? '' : 's'} queued to retry now.` : 'Couldn’t retry those just now.', ok ? 'success' : 'error');
+    setBusy('');
+    void load();
+  };
+
+  const duplicate = async (s: Scheduled) => {
+    setBusy(`duplicate:${s.id}`);
+    try {
+      const copy = await api.post<Scheduled>(`api/scheduled/${s.id}/duplicate`, {});
+      toast(`Copied — new message scheduled for ${fmtDateTime(copy.run_at_utc, copy.timezone, app.hourCycle)}.`, 'success');
+      setMenuFor(null);
+      void load();
+    } catch (e) { toast(friendlyError(e), 'error'); }
+    finally { setBusy(''); }
+  };
 
   const cancel = async (s: Scheduled) => {
-    if (!window.confirm(`Cancel the message to ${s.name} scheduled for ${fmtDateTime(s.run_at_utc, s.timezone)}?`)) return;
-    try { await api.post(`api/scheduled/${s.id}/cancel`, {}); toast('Scheduled message cancelled.', 'success'); void load(); }
-    catch (e) { toast(friendlyError(e), 'error'); }
+    if (!window.confirm(`Cancel the scheduled message to ${s.name} for ${fmtDateTime(s.run_at_utc, s.timezone, app.hourCycle)}?`)) return;
+    void act(s, 'cancel', 'Scheduled message cancelled.');
   };
   const remove = async (s: Scheduled) => {
     if (!window.confirm('Delete this scheduled message record?')) return;
-    try { await api.delete(`api/scheduled/${s.id}`); toast('Deleted.', 'success'); void load(); }
+    setBusy(`delete:${s.id}`);
+    try { await api.delete(`api/scheduled/${s.id}`); toast('Deleted.', 'success'); setMenuFor(null); void load(); }
     catch (e) { toast(friendlyError(e), 'error'); }
-  };
-  const openEdit = (s: Scheduled) => {
-    setEditing(s); setEditBody(s.body); setEditTz(s.timezone);
-    const d = new Date(s.run_at_utc.replace(' ', 'T') + 'Z');
-    const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    setEditWhen(local);
-  };
-  const saveEdit = async () => {
-    if (!editing) return;
-    setBusy(true);
-    try {
-      await api.post(`api/scheduled/${editing.id}/edit`, { body: editBody, run_at_local: editWhen, timezone: editTz });
-      toast('Scheduled message updated.', 'success');
-      setEditing(null); void load();
-    } catch (e) { toast(friendlyError(e), 'error'); }
-    finally { setBusy(false); }
+    finally { setBusy(''); }
   };
 
-  const statusPill = (s: string) => {
-    if (s === 'pending') return <span className="pill pill-accent">Waiting to send</span>;
-    if (s === 'sent') return <span className="pill pill-ok">Sent</span>;
-    if (s === 'cancelled') return <span className="pill pill-warn">Cancelled</span>;
-    if (s === 'failed') return <span className="pill pill-bad">Failed</span>;
-    return <span className="pill">{s}</span>;
+  const openEdit = (s: Scheduled) => {
+    setEditing(s);
+    setEditBody(s.body);
+    setEditTz(s.timezone);
+    setEditWhen(wallStringInTz(s.run_at_utc, s.timezone));
+    setEditRec((['daily', 'weekdays', 'monthly'].includes(s.recurrence) ? s.recurrence : 'none') as 'none' | 'daily' | 'weekdays' | 'monthly');
+    setEditRecUntil(s.recurrence_until ?? '');
+    setMenuFor(null);
+  };
+  const editCheck = editWhen ? checkScheduledWall(editWhen, editTz) : null;
+  const saveEdit = async () => {
+    if (!editing) return;
+    if (editCheck?.gap) { toast('That clock time doesn’t exist in ' + editTz + ' (the clocks jump forward that day). Please pick a time after the jump.', 'error'); return; }
+    if (editCheck?.past) { toast('That time is in the past. Please choose a future time.', 'error'); return; }
+    setBusy('edit');
+    try {
+      await api.put(`api/scheduled/${editing.id}`, {
+        body: editBody,
+        run_at_local: editWhen,
+        timezone: editTz,
+        recurrence: editRec,
+        recurrence_until: editRec !== 'none' && editRecUntil ? editRecUntil : null,
+      });
+      toast('Scheduled message updated.', 'success');
+      setEditing(null);
+      void load();
+    } catch (e) { toast(friendlyError(e), 'error'); }
+    finally { setBusy(''); }
+  };
+
+  const statusPill = (status: string) => {
+    if (status === 'pending') return <span className="pill pill-accent">Queued</span>;
+    if (status === 'paused') return <span className="pill pill-warn">Paused</span>;
+    if (status === 'sent') return <span className="pill pill-ok">Sent</span>;
+    if (status === 'cancelled') return <span className="pill pill-warn">Cancelled</span>;
+    if (status === 'failed') return <span className="pill pill-bad">Failed</span>;
+    return <span className="pill">{status}</span>;
+  };
+  const recLabel = (s: Scheduled) => {
+    if (!s.recurrence || s.recurrence === 'none') return '';
+    const base = s.recurrence === 'daily' ? 'Every day' : s.recurrence === 'weekdays' ? 'Weekdays' : 'Monthly';
+    return s.recurrence_until ? `${base} until ${s.recurrence_until}` : base;
   };
 
   return (
@@ -891,44 +970,105 @@ export function ScheduledPage() {
       <div className="page-head">
         <div>
           <h1>🗓️ Scheduled messages</h1>
-          <p className="sub">Messages waiting to go out at a chosen time. Each one is sent exactly once — even if nobody’s logged in.</p>
+          <p className="sub">Messages waiting to go out at a chosen time. Each is sent exactly once, even if nobody’s logged in. Tap a message’s ⋯ button for quick actions.</p>
         </div>
         <div className="page-head-actions">
           <button type="button" className="btn btn-primary" onClick={() => app.composeNew()}>✉️ New message</button>
         </div>
       </div>
+
+      {failedMine.length > 0 && (
+        <div className="banner banner-bad mb" role="alert">
+          <span>⚠️ <strong>{failedMine.length} scheduled message{failedMine.length === 1 ? '' : 's'} failed to send.</strong> See the error on each row, then retry now — or open a message to send it immediately.</span>
+          <button type="button" className="btn btn-xs btn-primary" disabled={busy === 'retry-all'} onClick={() => void retryAll()}>{busy === 'retry-all' ? 'Retrying…' : 'Retry all now'}</button>
+        </div>
+      )}
+
       <div className="tabs mb" role="tablist" aria-label="Scheduled filter">
-        <button type="button" role="tab" aria-selected={filter === 'upcoming'} className={`tab-btn ${filter === 'upcoming' ? 'active' : ''}`} onClick={() => setFilter('upcoming')}>Upcoming</button>
+        <button type="button" role="tab" aria-selected={filter === 'upcoming'} className={`tab-btn ${filter === 'upcoming' ? 'active' : ''}`} onClick={() => setFilter('upcoming')}>Upcoming ({upcomingCount})</button>
+        <button type="button" role="tab" aria-selected={filter === 'failed'} className={`tab-btn ${filter === 'failed' ? 'active' : ''}`} onClick={() => setFilter('failed')}>Failed ({failedCount})</button>
         <button type="button" role="tab" aria-selected={filter === 'all'} className={`tab-btn ${filter === 'all' ? 'active' : ''}`} onClick={() => setFilter('all')}>Everything</button>
       </div>
 
       {loading ? <Skeleton rows={3} /> : shown.length === 0 ? (
-        <EmptyState title="Nothing scheduled" text="Use “Schedule” while composing to send a message later — birthdays, reminders, opening hours…" action={<button type="button" className="btn btn-primary" onClick={() => app.composeNew()}>✉️ New message</button>} />
+        <EmptyState
+          title={filter === 'failed' ? 'No failed sends 🎉' : 'Nothing scheduled'}
+          text={filter === 'failed' ? 'Everything you scheduled has gone out (or is still waiting). Failures will appear here with a retry button.' : 'Use “Schedule” while composing to send a message later — birthdays, reminders, opening hours…'}
+          action={filter === 'failed' ? undefined : <button type="button" className="btn btn-primary" onClick={() => app.composeNew()}>✉️ New message</button>}
+        />
       ) : (
         <div className="table-wrap">
           <table>
             <thead><tr><th>Send at</th><th>To</th><th>From</th><th>Message</th><th>Status</th><th /></tr></thead>
             <tbody>
-              {shown.map((s) => (
-                <tr key={s.id}>
-                  <td>{fmtDateTime(s.run_at_utc, s.timezone)}<div className="small muted">{s.timezone}</div></td>
-                  <td><strong>{s.name}</strong><div className="small muted">{prettyPhone(s.to_number)}</div></td>
-                  <td>{prettyPhone(s.from_number)}</td>
-                  <td>{s.body ? `“${s.body}”` : ''}{s.media_id ? <div className="small muted">📷 Photo {s.send_type === 'media_now' ? '(photo first, then text)' : '(with photo)'}</div> : null}{s.last_error ? <div className="small" style={{ color: 'var(--danger)' }}>{s.last_error}</div> : null}</td>
-                  <td>{statusPill(s.status)}</td>
-                  <td>
-                    <div className="row-actions">
-                      {s.conversation_id && <button type="button" className="btn btn-xs btn-secondary" onClick={() => app.openConversation(s.conversation_id as number)}>Open thread</button>}
-                      {s.status === 'pending' && s.mine && <button type="button" className="btn btn-xs btn-secondary" onClick={() => openEdit(s)}>Edit</button>}
-                      {s.status === 'pending' && s.mine && <button type="button" className="btn btn-xs btn-danger" onClick={() => void cancel(s)}>Cancel</button>}
-                      {s.status === 'pending' && s.mine && <button type="button" className="btn btn-xs btn-ghost" onClick={() => void remove(s)}>Delete</button>}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {shown.map((s) => {
+                const cd = (s.status === 'pending') ? countdownLabel(s.run_at_utc) : '';
+                const overdue = cd.startsWith('Overdue');
+                return (
+                  <tr key={s.id}>
+                    <td>
+                      {fmtDateTime(s.run_at_utc, s.timezone, app.hourCycle)}
+                      {cd && <div><span className={`pill countdown-pill ${overdue ? 'pill-bad' : ''}`}>{cd}</span></div>}
+                      <div className="small muted">{s.timezone}{recLabel(s) ? ` · 🔁 ${recLabel(s)}` : ''}</div>
+                    </td>
+                    <td><strong>{s.name}</strong><div className="small muted">{prettyPhone(s.to_number)}</div></td>
+                    <td>{prettyPhone(s.from_number)}</td>
+                    <td>{s.body ? `“${s.body}”` : ''}{s.media_id ? <div className="small muted">📷 Photo {s.send_type === 'media_now' ? '(photo first, then text)' : '(with photo)'}</div> : null}{s.last_error ? <div className="small" style={{ color: 'var(--danger)' }}>{s.last_error}</div> : null}</td>
+                    <td>{statusPill(s.status)}</td>
+                    <td>
+                      <div className="row-actions">
+                        {s.conversation_id && <button type="button" className="btn btn-xs btn-secondary" onClick={() => app.openConversation(s.conversation_id as number)}>Open thread</button>}
+                        <button type="button" className="btn btn-xs btn-secondary" aria-label={`Actions for message to ${s.name || s.to_number}`} aria-haspopup="dialog" onClick={() => setMenuFor(s)}>⋯ Actions</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+      )}
+
+      {menuFor && (
+        <Modal title={`Message to ${menuFor.name || prettyPhone(menuFor.to_number)}`} onClose={() => setMenuFor(null)}>
+          <p className="help-text">
+            {menuFor.body ? <>“{menuFor.body}”<br /></> : null}
+            {statusPill(menuFor.status)}{' '}
+            sends {fmtDateTime(menuFor.run_at_utc, menuFor.timezone, app.hourCycle)} ({menuFor.timezone})
+            {menuFor.status === 'pending' ? ` · ${countdownLabel(menuFor.run_at_utc)}` : ''}
+            {recLabel(menuFor) ? <> · 🔁 {recLabel(menuFor)}</> : null}
+          </p>
+          {menuFor.last_error && <p className="field-hint warn-text">{menuFor.last_error}</p>}
+          <div className="sheet-actions">
+            {(menuFor.status === 'pending' || menuFor.status === 'paused') && menuFor.mine && (
+              <>
+                <button type="button" disabled={busy !== ''} onClick={() => openEdit(menuFor)}>🕐 <span>Edit time &amp; message<span className="sheet-desc">Change when it sends{menuFor.status === 'paused' ? ' — it stays paused until you resume' : ''}</span></span></button>
+                <button type="button" disabled={busy !== ''} onClick={() => void act(menuFor, 'send-now', 'Sending that message now.')}>🚀 <span>Send now<span className="sheet-desc">Send immediately instead of waiting</span></span></button>
+                {menuFor.status === 'pending' ? (
+                  <button type="button" disabled={busy !== ''} onClick={() => void act(menuFor, 'pause', 'Paused — it won’t send until you resume it.')}>⏸ <span>Pause<span className="sheet-desc">Hold it in the queue</span></span></button>
+                ) : (
+                  <button type="button" disabled={busy !== ''} onClick={() => void act(menuFor, 'resume', 'Resumed — it’s back in the queue.')}>▶ <span>Resume<span className="sheet-desc">Put it back in the queue</span></span></button>
+                )}
+              </>
+            )}
+            {menuFor.status === 'failed' && menuFor.mine && (
+              <button type="button" disabled={busy !== ''} onClick={() => void act(menuFor, 'retry', 'Retrying that message now.')}>↻ <span>Retry now<span className="sheet-desc">Try sending again right away</span></span></button>
+            )}
+            {menuFor.mine && (
+              <button type="button" disabled={busy !== ''} onClick={() => void duplicate(menuFor)}>⧉ <span>Duplicate<span className="sheet-desc">Copy this message with a fresh schedule</span></span></button>
+            )}
+            {menuFor.conversation_id && (
+              <button type="button" onClick={() => { setMenuFor(null); app.openConversation(menuFor.conversation_id as number); }}>💬 <span>Open thread<span className="sheet-desc">See the conversation with this recipient</span></span></button>
+            )}
+            {(menuFor.status === 'pending' || menuFor.status === 'paused') && menuFor.mine && (
+              <button type="button" disabled={busy !== ''} style={{ color: 'var(--danger)' }} onClick={() => void cancel(menuFor)}>✕ <span>Cancel scheduled send<span className="sheet-desc">It will never be sent</span></span></button>
+            )}
+            {(menuFor.status === 'failed' || menuFor.status === 'cancelled' || menuFor.status === 'sent') && menuFor.mine && (
+              <button type="button" disabled={busy !== ''} onClick={() => void remove(menuFor)}>🗑 <span>Delete record<span className="sheet-desc">Remove this row from history</span></span></button>
+            )}
+            {!menuFor.mine && <p className="help-text">This was scheduled by a teammate — only they can change it.</p>}
+          </div>
+        </Modal>
       )}
 
       {editing && (
@@ -936,15 +1076,35 @@ export function ScheduledPage() {
           <Field label="Message"><textarea rows={3} value={editBody} onChange={(e) => setEditBody(e.target.value)} /></Field>
           <SegmentMeter text={editBody} />
           <div className="form-grid mt">
-            <Field label="Send on"><input type="datetime-local" value={editWhen} onChange={(e) => setEditWhen(e.target.value)} /></Field>
+            <Field label="Send on"><input type="datetime-local" value={editWhen} onChange={(e) => setEditWhen(e.target.value)} aria-label="Send on" /></Field>
             <Field label="Timezone">
               <select value={editTz} onChange={(e) => setEditTz(e.target.value)} aria-label="Timezone">
                 {tzOptions(editTz).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
               </select>
             </Field>
           </div>
+          <div className="mt" style={{ marginBottom: 8 }}>
+            <SchedulePresets value={editWhen} onChange={setEditWhen} timezone={editTz} />
+          </div>
+          <ScheduleTimeWarning wall={editWhen} timezone={editTz} userTimezone={app.user?.timezone} />
+          <label className="check-row">
+            <input type="checkbox" checked={editRec !== 'none'} onChange={(e) => setEditRec(e.target.checked ? 'daily' : 'none')} />
+            <span>Repeat this message</span>
+          </label>
+          {editRec !== 'none' && (
+            <div className="flex-gap" style={{ marginTop: 4 }}>
+              <select value={editRec} onChange={(e) => setEditRec(e.target.value as 'daily' | 'weekdays' | 'monthly')} style={{ width: 'auto' }} aria-label="Repeat pattern">
+                <option value="daily">Every day</option>
+                <option value="weekdays">Weekdays (Mon–Fri)</option>
+                <option value="monthly">Monthly</option>
+              </select>
+              <label className="small muted">until (optional)
+                <input type="date" value={editRecUntil} onChange={(e) => setEditRecUntil(e.target.value)} style={{ width: 'auto', marginLeft: 6 }} aria-label="Repeat until date" />
+              </label>
+            </div>
+          )}
           <div className="flex-gap">
-            <button type="button" className="btn btn-primary" disabled={busy || !editWhen} onClick={() => void saveEdit()}>{busy ? 'Saving…' : 'Save changes'}</button>
+            <button type="button" className="btn btn-primary" disabled={busy === 'edit' || !editWhen || !!editCheck?.past || !!editCheck?.gap} onClick={() => void saveEdit()}>{busy === 'edit' ? 'Saving…' : 'Save changes'}</button>
             <button type="button" className="btn btn-secondary" onClick={() => setEditing(null)}>Cancel</button>
           </div>
         </Modal>
@@ -952,6 +1112,7 @@ export function ScheduledPage() {
     </div>
   );
 }
+
 
 // ---------------- Templates ----------------
 export function TemplatesPage() {
@@ -1056,6 +1217,7 @@ export function PreferencesPage() {
   const app = useApp();
   const [displayName, setDisplayName] = useState(app.user?.display_name || '');
   const [timezone, setTimezone] = useState(app.user?.timezone || 'Asia/Manila');
+  const [timeFormat, setTimeFormat] = useState(app.user?.time_format === '24' ? '24' : '12');
   const [browserNotif, setBrowserNotif] = useState(!!app.user?.browser_notifications);
   const [emailPrefs, setEmailPrefs] = useState<Record<number, boolean>>({});
   const [curPass, setCurPass] = useState('');
@@ -1071,8 +1233,9 @@ export function PreferencesPage() {
   const saveProfile = async () => {
     setBusy(true);
     try {
-      await api.post('api/account/preferences', { display_name: displayName, timezone, browser_notifications: browserNotif });
-      app.setUser({ ...app.user, display_name: displayName, timezone, browser_notifications: browserNotif });
+      await api.post('api/account/preferences', { display_name: displayName, timezone, time_format: timeFormat, browser_notifications: browserNotif });
+      setDateTimeDefaults(timezone, timeFormat === '24' ? 'h23' : 'h12');
+      app.setUser({ ...app.user, display_name: displayName, timezone, time_format: timeFormat, browser_notifications: browserNotif });
       toast('Preferences saved.', 'success');
     } catch (e) { toast(friendlyError(e), 'error'); }
     finally { setBusy(false); }
@@ -1124,6 +1287,12 @@ export function PreferencesPage() {
           <Field label="Timezone" hint="Used for message times and as the default when scheduling.">
             <select value={timezone} onChange={(e) => setTimezone(e.target.value)} aria-label="Your timezone">
               {tzOptions(timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+            </select>
+          </Field>
+          <Field label="Time format" hint="How clock times are shown everywhere (message times, scheduled sends, dashboards).">
+            <select value={timeFormat} onChange={(e) => setTimeFormat(e.target.value)} aria-label="Time format">
+              <option value="12">12-hour — 9:15 AM</option>
+              <option value="24">24-hour — 09:15</option>
             </select>
           </Field>
           <label className="check-row">

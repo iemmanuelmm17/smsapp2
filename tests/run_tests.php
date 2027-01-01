@@ -469,6 +469,74 @@ $subResults = $sync->ensureSubscriptions();
 ok(count($subResults) >= 1, 'subscription ensure handles 409 gracefully');
 $fake->subscriptionExists = false;
 
+// ---------- Time format + delivery stamps + recurrence ----------
+$fake->failSms = false; $fake->failAll = false;
+eq((string)$pdo->query("SELECT time_format FROM users WHERE id={$userAId}")->fetchColumn(), '12', 'users default to 12-hour time format');
+
+eq(Worker::nextOccurrenceUtc(['recurrence' => 'daily', 'timezone' => 'Asia/Manila', 'run_at_utc' => '2026-01-15 01:00:00']), '2026-01-16 01:00:00', 'daily recurrence keeps 9AM Manila wall time');
+eq(Worker::nextOccurrenceUtc(['recurrence' => 'weekdays', 'timezone' => 'Asia/Manila', 'run_at_utc' => '2026-01-16 01:00:00']), '2026-01-19 01:00:00', 'weekdays recurrence skips weekend (Fri -> Mon)');
+eq(Worker::nextOccurrenceUtc(['recurrence' => 'monthly', 'timezone' => 'Asia/Manila', 'run_at_utc' => '2026-01-31 01:00:00', 'recurrence_anchor_day' => 31]), '2026-02-28 01:00:00', 'monthly anchor 31 clamps to Feb 28');
+eq(Worker::nextOccurrenceUtc(['recurrence' => 'monthly', 'timezone' => 'Asia/Manila', 'run_at_utc' => '2026-02-28 01:00:00', 'recurrence_anchor_day' => 31]), '2026-03-31 01:00:00', 'monthly anchor preserved after short month (Feb 28 -> Mar 31)');
+eq(Worker::nextOccurrenceUtc(['recurrence' => 'daily', 'timezone' => 'America/New_York', 'run_at_utc' => '2026-03-07 14:00:00']), '2026-03-08 13:00:00', 'daily recurrence keeps wall time across DST spring-forward');
+eq(Worker::nextOccurrenceUtc(['recurrence' => 'none', 'timezone' => 'Asia/Manila', 'run_at_utc' => '2026-01-15 01:00:00']), null, 'non-recurring schedule has no next occurrence');
+
+$drId = $store->upsertNsMessage($convId, [
+    'id' => 9300, 'timestamp' => '2026-01-07 10:00:00', 'type' => 'sms', 'direction' => 'term',
+    'text' => 'Track my stamps', 'status' => 'delivered', 'from-number' => '639171111111',
+    'dialed' => '639173333333', 'terminating-number' => '639173333333', 'media-type' => '', 'media-size' => 0,
+], 601, '+639173333333', 501);
+$drRow = $pdo->query("SELECT * FROM messages WHERE id={$drId}")->fetch();
+ok(!empty($drRow['delivered_at']), 'delivered_at recorded when NS reports delivered');
+ok(empty($drRow['read_at']), 'read_at empty before NS reports read');
+$pdo->prepare("UPDATE messages SET delivered_at='2026-01-07 10:05:00' WHERE id=?")->execute([$drId]);
+$store->upsertNsMessage($convId, [
+    'id' => 9300, 'timestamp' => '2026-01-07 10:00:00', 'type' => 'sms', 'direction' => 'term',
+    'text' => 'Track my stamps', 'status' => 'read', 'from-number' => '639171111111',
+    'dialed' => '639173333333', 'terminating-number' => '639173333333', 'media-type' => '', 'media-size' => 0,
+], 601, '+639173333333', 501);
+$drRow2 = $pdo->query("SELECT * FROM messages WHERE id={$drId}")->fetch();
+eq($drRow2['delivered_at'], '2026-01-07 10:05:00', 'delivered_at keeps first-observed time on later updates');
+ok(!empty($drRow2['read_at']), 'read_at recorded when NS reports read');
+
+$insSched = $pdo->prepare(
+    "INSERT INTO scheduled_messages(app_user_id, conversation_id, sms_number_id, to_number, body, run_at_utc, timezone, recurrence, recurrence_anchor_day)
+     VALUES(?,?,?,?,?,?,?,?,?)"
+);
+$dueWall = gmdate('Y-m-d H:i:s', time() - 60);
+$insSched->execute([$userAId, $convId, 601, '+639173333333', 'Daily standup ping', $dueWall, 'Asia/Manila', 'daily', 0]);
+$recId = (int)$pdo->lastInsertId();
+$fake->calls = [];
+$worker->tick(10, 5);
+$recRow = $pdo->query("SELECT * FROM scheduled_messages WHERE id={$recId}")->fetch();
+eq($recRow['status'], 'sent', 'due recurring message sent');
+$nextRow = $pdo->query("SELECT * FROM scheduled_messages WHERE body='Daily standup ping' AND status='pending' ORDER BY id DESC LIMIT 1")->fetch();
+ok($nextRow !== false, 'next daily occurrence spawned as pending');
+if ($nextRow) {
+    eq($nextRow['run_at_utc'], Worker::nextOccurrenceUtc($recRow), 'spawned occurrence run time matches nextOccurrenceUtc');
+    eq((int)$nextRow['recurrence_count'], 1, 'spawned occurrence carries recurrence_count 1');
+    eq($nextRow['recurrence'], 'daily', 'spawned occurrence keeps recurrence pattern');
+}
+$postsBefore = count($fake->postsTo('/messages'));
+ok($postsBefore >= 1, 'recurring send hit NS exactly once so far');
+$worker->tick(10, 5);
+eq(count($fake->postsTo('/messages')), $postsBefore, 'spawned future occurrence is not sent early');
+
+$insSched->execute([$userAId, $convId, 601, '+639173333333', 'Until ping', $dueWall, 'Asia/Manila', 'daily', 0]);
+$untilId = (int)$pdo->lastInsertId();
+$pdo->prepare("UPDATE scheduled_messages SET recurrence_until=? WHERE id=?")->execute([gmdate('Y-m-d', time() - 86400), $untilId]);
+$countBefore = (int)$pdo->query("SELECT COUNT(*) FROM scheduled_messages WHERE body='Until ping'")->fetchColumn();
+$worker->tick(10, 5);
+eq($pdo->query("SELECT status FROM scheduled_messages WHERE id={$untilId}")->fetchColumn(), 'sent', 'until-bounded occurrence still sends its final run');
+eq((int)$pdo->query("SELECT COUNT(*) FROM scheduled_messages WHERE body='Until ping'")->fetchColumn(), $countBefore, 'no new occurrence spawned past recurrence_until');
+
+$insSched->execute([$userAId, $convId, 601, '+639173333333', 'Paused ping', $dueWall, 'Asia/Manila', 'none', 0]);
+$pausedId = (int)$pdo->lastInsertId();
+$pdo->prepare("UPDATE scheduled_messages SET status='paused' WHERE id=?")->execute([$pausedId]);
+$fake->calls = [];
+$worker->tick(10, 5);
+eq($pdo->query("SELECT status FROM scheduled_messages WHERE id={$pausedId}")->fetchColumn(), 'paused', 'paused scheduled message stays paused when due');
+eq(count($fake->postsTo('/messages')), 0, 'paused scheduled message is not sent');
+
 // ---------- Cleanup + summary ----------
 @unlink($testDb);
 echo "\n=== {$pass} passed, {$fail} failed ===\n";

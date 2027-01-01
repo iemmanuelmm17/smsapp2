@@ -224,6 +224,7 @@ function route_request_part2(array $svc, array $user, string $method, string $pa
                 'to_number' => $r['to_number'], 'name' => $name !== '' ? $name : Util::prettyPhone((string)$r['to_number']),
                 'body' => $r['body'], 'media_id' => $r['media_id'] ? (int)$r['media_id'] : null,
                 'send_type' => $r['send_type'], 'run_at_utc' => $r['run_at_utc'], 'timezone' => $r['timezone'],
+                'recurrence' => $r['recurrence'] ?? 'none', 'recurrence_until' => $r['recurrence_until'] ?? null,
                 'status' => $r['status'], 'last_error' => $r['last_error'], 'created_at' => $r['created_at'],
                 'mine' => (int)$r['app_user_id'] === (int)$user['id'],
             ];
@@ -249,41 +250,117 @@ function route_request_part2(array $svc, array $user, string $method, string $pa
         $mode = (string)($b['mode'] ?? (($b['media_id'] ?? null) ? 'mms' : 'sms'));
         $mediaId = !empty($b['media_id']) ? (int)$b['media_id'] : null;
         if ($mediaId && !$loadMedia($mediaId)) { r_err($app, 'That photo couldn’t be found.'); return true; }
+        $recurrence = (string)($b['recurrence'] ?? 'none');
+        if (!in_array($recurrence, ['none', 'daily', 'weekdays', 'monthly'], true)) { r_err($app, 'That repeat option isn’t recognised.'); return true; }
+        $recUntil = trim((string)($b['recurrence_until'] ?? ''));
+        if ($recurrence !== 'none' && $recUntil !== '') {
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $recUntil) || $recUntil < $dt->format('Y-m-d')) {
+                r_err($app, 'Please choose a repeat-until date on or after the first send date (in the schedule timezone).'); return true;
+            }
+        } else {
+            $recUntil = '';
+        }
+        $anchorDay = $recurrence === 'monthly' ? (int)$dt->format('j') : 0;
         $pdo->prepare(
-            "INSERT INTO scheduled_messages(app_user_id, conversation_id, sms_number_id, to_number, body, media_id, send_type, run_at_utc, timezone)
-             VALUES(?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO scheduled_messages(app_user_id, conversation_id, sms_number_id, to_number, body, media_id, send_type, run_at_utc, timezone, recurrence, recurrence_until, recurrence_anchor_day)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
         )->execute([
             $user['id'], $ctx['conversation_id'], $ctx['number']['id'], $ctx['to'], (string)($b['body'] ?? ''),
             $mediaId, $mode === 'media_now' ? 'media_now' : ($mediaId ? 'mms' : 'sms'), $runUtc, $tzName,
+            $recurrence, $recUntil ?: null, $anchorDay,
         ]);
         r_ok($app, ['id' => (int)$pdo->lastInsertId(), 'run_at_utc' => $runUtc], 201);
         return true;
     }
-    if (preg_match('#^api/scheduled/(\d+)(/(edit|cancel))?$#', $path, $m)) {
+    if (preg_match('#^api/scheduled/(\d+)(/(edit|cancel|pause|resume|send-now|retry|duplicate))?$#', $path, $m)) {
         $id = (int)$m[1];
         $s = $pdo->prepare("SELECT * FROM scheduled_messages WHERE id=?"); $s->execute([$id]);
         $sch = $s->fetch();
         if (!$sch || ((int)$sch['app_user_id'] !== (int)$user['id'] && !$app->isAdmin($user))) { r_err($app, 'That scheduled message could not be found.', 404, 'not_found'); return true; }
         if ($method === 'POST' && ($m[3] ?? '') === 'cancel') {
-            $upd = $pdo->prepare("UPDATE scheduled_messages SET status='cancelled', updated_at=datetime('now') WHERE id=? AND status='pending'");
+            $upd = $pdo->prepare("UPDATE scheduled_messages SET status='cancelled', updated_at=datetime('now') WHERE id=? AND status IN ('pending','paused')");
             $upd->execute([$id]);
             if ($upd->rowCount() !== 1) { r_err($app, 'Only messages that haven’t been sent yet can be cancelled.'); return true; }
             r_ok($app, ['ok' => true]); return true;
         }
+        if ($method === 'POST' && ($m[3] ?? '') === 'pause') {
+            $upd = $pdo->prepare("UPDATE scheduled_messages SET status='paused', updated_at=datetime('now') WHERE id=? AND status='pending'");
+            $upd->execute([$id]);
+            if ($upd->rowCount() !== 1) { r_err($app, 'Only queued messages can be paused.'); return true; }
+            r_ok($app, ['ok' => true]); return true;
+        }
+        if ($method === 'POST' && ($m[3] ?? '') === 'resume') {
+            $upd = $pdo->prepare("UPDATE scheduled_messages SET status='pending', updated_at=datetime('now') WHERE id=? AND status='paused'");
+            $upd->execute([$id]);
+            if ($upd->rowCount() !== 1) { r_err($app, 'Only paused messages can be resumed.'); return true; }
+            r_ok($app, ['ok' => true]); return true;
+        }
+        if ($method === 'POST' && in_array(($m[3] ?? ''), ['send-now', 'retry'], true)) {
+            $upd = $pdo->prepare("UPDATE scheduled_messages SET status='pending', run_at_utc=?, last_error='', claim_token=NULL, updated_at=datetime('now') WHERE id=? AND status IN ('pending','paused','failed')");
+            $upd->execute([Util::nowUtc(), $id]);
+            if ($upd->rowCount() !== 1) { r_err($app, 'This message can’t be sent right now.'); return true; }
+            try { $worker->dispatchDueScheduled(); $worker->tick(5, 2); } catch (Throwable) { /* worker will pick it up on its next tick */ }
+            r_ok($app, ['ok' => true, 'message' => 'Sending now.']); return true;
+        }
+        if ($method === 'POST' && ($m[3] ?? '') === 'duplicate') {
+            $b = $app->bodyJson();
+            $tzName = (string)($b['timezone'] ?? $sch['timezone']);
+            try { $tz = new DateTimeZone($tzName); } catch (Throwable) { r_err($app, 'That timezone isn’t recognised.'); return true; }
+            $runUtc = null;
+            if (!empty($b['run_at_local'])) {
+                try { $dtNew = new DateTimeImmutable((string)$b['run_at_local'], $tz); } catch (Throwable) { r_err($app, 'Please choose a valid date and time.'); return true; }
+                $runUtc = $dtNew->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+                if (strtotime($runUtc) <= time()) { r_err($app, 'That time has already passed. Please choose a future time.'); return true; }
+            } elseif (strtotime((string)$sch['run_at_utc']) > time() && $tzName === (string)$sch['timezone']) {
+                $runUtc = (string)$sch['run_at_utc'];
+            } else {
+                $runUtc = (new DateTimeImmutable('tomorrow 08:00', $tz))->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+            }
+            $recurrence = (string)($b['recurrence'] ?? ($sch['recurrence'] ?? 'none'));
+            if (!in_array($recurrence, ['none', 'daily', 'weekdays', 'monthly'], true)) $recurrence = 'none';
+            $recUntil = trim((string)($b['recurrence_until'] ?? ($sch['recurrence_until'] ?? '')));
+            $wallDate = (new DateTimeImmutable($runUtc, new DateTimeZone('UTC')))->setTimezone($tz)->format('Y-m-d');
+            if ($recUntil !== '' && $recUntil < $wallDate) $recurrence = 'none';
+            if ($recurrence === 'monthly') {
+                $anchorDay = !empty($b['run_at_local'])
+                    ? (int)(new DateTimeImmutable($runUtc, new DateTimeZone('UTC')))->setTimezone($tz)->format('j')
+                    : ((int)($sch['recurrence_anchor_day'] ?? 0) ?: (int)(new DateTimeImmutable((string)$sch['run_at_utc'], new DateTimeZone('UTC')))->setTimezone(new DateTimeZone((string)$sch['timezone']))->format('j'));
+            } else {
+                $anchorDay = 0;
+            }
+            $qmarks = implode(',', array_fill(0, 13, '?'));
+            $pdo->prepare(
+                "INSERT INTO scheduled_messages(app_user_id, conversation_id, sms_number_id, to_number, body, media_id, send_type, run_at_utc, timezone, recurrence, recurrence_until, recurrence_count, recurrence_anchor_day)
+                 VALUES({$qmarks})"
+            )->execute([
+                (int)$sch['app_user_id'], $sch['conversation_id'], $sch['sms_number_id'], $sch['to_number'],
+                (string)($b['body'] ?? $sch['body']), $sch['media_id'], $sch['send_type'], $runUtc, $tzName,
+                $recurrence, $recurrence === 'none' ? null : ($recUntil ?: null), 0, $anchorDay,
+            ]);
+            r_ok($app, ['id' => (int)$pdo->lastInsertId(), 'run_at_utc' => $runUtc], 201); return true;
+        }
         if ($method === 'PUT') {
-            if ($sch['status'] !== 'pending') { r_err($app, 'Only pending scheduled messages can be edited.'); return true; }
+            if (!in_array($sch['status'], ['pending', 'paused'], true)) { r_err($app, 'Only messages that haven’t been sent yet can be edited.'); return true; }
             $b = $app->bodyJson();
             $tzName = (string)($b['timezone'] ?? $sch['timezone']);
             try { $tz = new DateTimeZone($tzName); $dt = new DateTimeImmutable((string)($b['run_at_local'] ?? ''), $tz); }
             catch (Throwable) { r_err($app, 'Please choose a valid date, time and timezone.'); return true; }
             $runUtc = $dt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
             if (strtotime($runUtc) <= time()) { r_err($app, 'That time has already passed.'); return true; }
-            $pdo->prepare("UPDATE scheduled_messages SET body=?, run_at_utc=?, timezone=?, updated_at=datetime('now') WHERE id=?")
-                ->execute([(string)($b['body'] ?? $sch['body']), $runUtc, $tzName, $id]);
+            $recurrence = array_key_exists('recurrence', $b) ? (string)$b['recurrence'] : ((string)($sch['recurrence'] ?? 'none'));
+            if (!in_array($recurrence, ['none', 'daily', 'weekdays', 'monthly'], true)) { r_err($app, 'That repeat option isn’t recognised.'); return true; }
+            $recUntil = array_key_exists('recurrence_until', $b) ? trim((string)$b['recurrence_until']) : trim((string)($sch['recurrence_until'] ?? ''));
+            if ($recurrence !== 'none' && $recUntil !== '' && (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $recUntil) || $recUntil < $dt->format('Y-m-d'))) {
+                r_err($app, 'Please choose a repeat-until date on or after the first send date (in the schedule timezone).'); return true;
+            }
+            if ($recurrence === 'none') $recUntil = '';
+            $anchorDay = $recurrence === 'monthly' ? (int)$dt->format('j') : 0;
+            $pdo->prepare("UPDATE scheduled_messages SET body=?, run_at_utc=?, timezone=?, recurrence=?, recurrence_until=?, recurrence_anchor_day=?, updated_at=datetime('now') WHERE id=?")
+                ->execute([(string)($b['body'] ?? $sch['body']), $runUtc, $tzName, $recurrence, $recUntil ?: null, $anchorDay, $id]);
             r_ok($app, ['ok' => true]); return true;
         }
         if ($method === 'DELETE') {
-            if ($sch['status'] !== 'pending') { r_err($app, 'Only pending scheduled messages can be deleted.'); return true; }
+            if (!in_array($sch['status'], ['pending', 'paused', 'failed'], true)) { r_err($app, 'Only messages that haven’t been sent can be deleted.'); return true; }
             $pdo->prepare("DELETE FROM scheduled_messages WHERE id=?")->execute([$id]);
             r_ok($app, ['ok' => true]); return true;
         }

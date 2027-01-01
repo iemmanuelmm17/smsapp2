@@ -21,6 +21,8 @@ export interface AppContextValue {
   toggleTheme: () => void;
   setUser: (u: User) => void;
   refreshNumbers: () => Promise<void>;
+  timeFormat: string;
+  hourCycle: 'h12' | 'h23';
 }
 
 export const AppCtx = createContext<AppContextValue | null>(null);

@@ -221,6 +221,53 @@ ok($schedId !== null, 'scheduled message created');
 $r = call('POST', "api/scheduled/{$schedId}/cancel", [], $tokA);
 ok(($r['json']['data']['ok'] ?? false) === true, 'scheduled message cancelled');
 
+// Scheduled quick actions + recurrence + preferences time format
+$recUntilDate = (new DateTimeImmutable('+30 days', new DateTimeZone('Asia/Manila')))->format('Y-m-d');
+$r = call('POST', 'api/scheduled', ['conversation_id' => $convId, 'body' => 'daily ping', 'run_at_local' => $future, 'timezone' => 'Asia/Manila', 'recurrence' => 'daily', 'recurrence_until' => $recUntilDate], $tokA);
+$recSchedId = data($r)['id'] ?? null;
+ok($recSchedId !== null, 'recurring scheduled message created');
+$schedRow = function ($id) use ($tokA) {
+    $r = call('GET', 'api/scheduled', null, $tokA);
+    foreach ((data($r) ?? []) as $s) { if ((int)($s['id'] ?? 0) === (int)$id) return $s; }
+    return null;
+};
+$row = $schedRow($recSchedId);
+ok(($row['recurrence'] ?? '') === 'daily' && ($row['recurrence_until'] ?? '') === $recUntilDate, 'scheduled list exposes recurrence fields');
+$r = call('POST', "api/scheduled/{$recSchedId}/pause", [], $tokA);
+ok(($r['json']['data']['ok'] ?? false) === true, 'scheduled message paused');
+ok(($schedRow($recSchedId)['status'] ?? '') === 'paused', 'paused status visible in scheduled list');
+$r = call('POST', "api/scheduled/{$recSchedId}/resume", [], $tokA);
+ok(($r['json']['data']['ok'] ?? false) === true, 'scheduled message resumed');
+ok(($schedRow($recSchedId)['status'] ?? '') === 'pending', 'resumed message back to pending');
+$r = call('POST', "api/scheduled/{$recSchedId}/duplicate", [], $tokA);
+$dupId = data($r)['id'] ?? null;
+ok($dupId !== null && (int)$dupId !== (int)$recSchedId, 'scheduled message duplicated with fresh id');
+ok(($schedRow($dupId)['status'] ?? '') === 'pending', 'duplicate starts out pending');
+$r = call('PUT', "api/scheduled/{$dupId}", ['body' => 'edited ping', 'run_at_local' => $future, 'timezone' => 'Asia/Manila', 'recurrence' => 'weekdays'], $tokA);
+ok(($r['json']['data']['ok'] ?? false) === true, 'scheduled message edited (body/time/recurrence)');
+$row = $schedRow($dupId);
+ok(($row['body'] ?? '') === 'edited ping' && ($row['recurrence'] ?? '') === 'weekdays', 'edit persisted body and recurrence');
+$r = call('POST', "api/scheduled/{$dupId}/send-now", [], $tokA);
+ok(($r['json']['data']['ok'] ?? false) === true, 'send-now accepted');
+$svcS = freshSvc();
+$svcS['worker']->tick(10, 5);
+ok(($schedRow($dupId)['status'] ?? '') === 'sent', 'send-now delivered the message right away');
+$r = call('POST', 'api/scheduled', ['conversation_id' => $convId, 'body' => 'retry me', 'run_at_local' => $future, 'timezone' => 'Asia/Manila'], $tokA);
+$retryId = data($r)['id'] ?? null;
+$svcR = freshSvc();
+$svcR['app']->pdo->prepare("UPDATE scheduled_messages SET status='failed', last_error='boom' WHERE id=?")->execute([$retryId]);
+$r = call('POST', "api/scheduled/{$retryId}/retry", [], $tokA);
+ok(($r['json']['data']['ok'] ?? false) === true, 'failed scheduled message retry accepted');
+ok(in_array($schedRow($retryId)['status'] ?? '', ['pending', 'sent'], true), 'retried message is queued again (pending, or already sent by the opportunistic dispatch)');
+
+$r = call('POST', 'api/account/preferences', ['display_name' => 'User A', 'timezone' => 'Asia/Manila', 'time_format' => '24', 'browser_notifications' => false], $tokA);
+ok(($r['json']['data']['ok'] ?? false) === true, 'preferences save accepts 24-hour format');
+$r = call('GET', 'api/auth/me', null, $tokA);
+ok(str_contains($r['raw'], '"time_format":"24"'), 'me exposes time_format 24');
+$r = call('POST', 'api/account/preferences', ['display_name' => 'User A', 'timezone' => 'Asia/Manila', 'time_format' => 'banana', 'browser_notifications' => false], $tokA);
+ok(($r['json']['error'] ?? '') !== '', 'invalid time_format rejected');
+call('POST', 'api/account/preferences', ['display_name' => 'User A', 'timezone' => 'Asia/Manila', 'time_format' => '12', 'browser_notifications' => false], $tokA);
+
 // Contacts + import tag validation
 $r = call('POST', 'api/contacts', ['scope' => 'personal', 'first_name' => 'Juan', 'last_name' => 'Dela', 'phone_cell' => '09171234567', 'tags' => 'customer'], $tokA);
 ok(data($r)['id'] !== null, 'personal contact created');

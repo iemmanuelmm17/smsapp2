@@ -6,7 +6,7 @@ import { bytesLabel, fmtDateTime, prettyPhone, tzOptions } from './util';
 
 interface AdminUser {
   id: number; email: string; display_name: string; role: string; is_active: boolean; timezone: string;
-  created_at: string; last_login_at: string | null; sms_numbers: string[]; ns_users: string[];
+  time_format?: string; created_at: string; last_login_at: string | null; sms_numbers: string[]; ns_users: string[];
   sms_number_ids?: number[]; ns_user_ids?: number[];
 }
 interface NsNumber {
@@ -120,7 +120,7 @@ function UsersAdmin() {
   const [editing, setEditing] = useState<AdminUser | 'new' | null>(null);
   const [assignFor, setAssignFor] = useState<AdminUser | null>(null);
   const [pwFor, setPwFor] = useState<AdminUser | null>(null);
-  const [form, setForm] = useState({ email: '', display_name: '', password: '', role: 'user', timezone: 'Asia/Manila', is_active: true });
+  const [form, setForm] = useState({ email: '', display_name: '', password: '', role: 'user', timezone: 'Asia/Manila', time_format: '12', is_active: true });
   const [selNums, setSelNums] = useState<number[]>([]);
   const [selNs, setSelNs] = useState<number[]>([]);
   const [newPw, setNewPw] = useState('');
@@ -143,11 +143,11 @@ function UsersAdmin() {
   useEffect(() => { void load(); }, [load]);
 
   const openNew = () => {
-    setForm({ email: '', display_name: '', password: '', role: 'user', timezone: 'Asia/Manila', is_active: true });
+    setForm({ email: '', display_name: '', password: '', role: 'user', timezone: 'Asia/Manila', time_format: '12', is_active: true });
     setEditing('new');
   };
   const openEdit = (u: AdminUser) => {
-    setForm({ email: u.email, display_name: u.display_name, password: '', role: u.role, timezone: u.timezone, is_active: u.is_active });
+    setForm({ email: u.email, display_name: u.display_name, password: '', role: u.role, timezone: u.timezone, time_format: u.time_format === '24' ? '24' : '12', is_active: u.is_active });
     setEditing(u);
   };
   const openAssign = (u: AdminUser) => {
@@ -163,7 +163,7 @@ function UsersAdmin() {
         await api.post('api/admin/users', { email: form.email.trim(), display_name: form.display_name, password: form.password, role: form.role, timezone: form.timezone });
         toast('User created. Now assign their numbers and NetSapiens user.', 'success');
       } else {
-        await api.put(`api/admin/users/${(editing as AdminUser).id}`, { display_name: form.display_name, role: form.role, timezone: form.timezone, is_active: form.is_active });
+        await api.put(`api/admin/users/${(editing as AdminUser).id}`, { display_name: form.display_name, role: form.role, timezone: form.timezone, time_format: form.time_format, is_active: form.is_active });
         toast('User updated.', 'success');
       }
       setEditing(null); void load();
@@ -256,6 +256,12 @@ function UsersAdmin() {
             <Field label="Timezone">
               <select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} aria-label="User timezone">
                 {tzOptions(form.timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+              </select>
+            </Field>
+            <Field label="Time format">
+              <select value={form.time_format} onChange={(e) => setForm({ ...form, time_format: e.target.value })} aria-label="User time format">
+                <option value="12">12-hour — 9:15 AM</option>
+                <option value="24">24-hour — 09:15</option>
               </select>
             </Field>
           </div>

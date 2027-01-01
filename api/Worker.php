@@ -209,17 +209,76 @@ final class Worker
             if (!empty($r['message_id'])) $resultIds[] = (int)$r['message_id'];
             if (empty($r['ok'])) { $this->finishScheduled($sch, false, $r['error'] ?? 'Send failed.', $resultIds); return; }
         }
-        $this->finishScheduled($sch, true, '', $resultIds);
+        if ($this->finishScheduled($sch, true, '', $resultIds)) {
+            $this->spawnNextScheduledOccurrence($sch);
+        }
         $this->store->notifyNumber((int)$number['id'], $convId, 'scheduled_sent', 'Scheduled message sent', Util::preview((string)$sch['body'], 80) ?: 'Photo message');
     }
 
-    private function finishScheduled(array $sch, bool $ok, string $error, array $resultIds = []): void
+    private function finishScheduled(array $sch, bool $ok, string $error, array $resultIds = []): bool
     {
-        $this->pdo()->prepare(
+        $upd = $this->pdo()->prepare(
             "UPDATE scheduled_messages SET status=?, last_error=?, result_message_ids=?, claim_token=NULL, updated_at=datetime('now')
              WHERE id=? AND status='processing'"
-        )->execute([
+        );
+        $upd->execute([
             $ok ? 'sent' : 'failed', Util::redactText($error), (string)json_encode($resultIds), $sch['id'],
+        ]);
+        return $upd->rowCount() === 1;
+    }
+
+    /**
+     * Next occurrence (UTC 'Y-m-d H:i:s') for a recurring scheduled row, or null.
+     * Wall-clock arithmetic in the row's timezone keeps the local send time
+     * stable across DST changes.
+     */
+    public static function nextOccurrenceUtc(array $sch): ?string
+    {
+        $rec = (string)($sch['recurrence'] ?? 'none');
+        if (!in_array($rec, ['daily', 'weekdays', 'monthly'], true)) return null;
+        try {
+            $tz = new DateTimeZone((string)($sch['timezone'] ?? 'Asia/Manila'));
+            $local = (new DateTimeImmutable((string)$sch['run_at_utc'], new DateTimeZone('UTC')))->setTimezone($tz);
+        } catch (Throwable) { return null; }
+        if ($rec === 'daily') {
+            $next = $local->modify('+1 day');
+        } elseif ($rec === 'weekdays') {
+            $next = $local->modify('+1 day');
+            while ((int)$next->format('N') >= 6) $next = $next->modify('+1 day');
+        } else { // monthly, anchor day preserved (Jan 31 -> Feb 28 -> Mar 31)
+            $anchor = (int)($sch['recurrence_anchor_day'] ?? 0);
+            if ($anchor < 1 || $anchor > 31) $anchor = (int)$local->format('j');
+            $first = $local->modify('first day of next month');
+            $day = min($anchor, (int)$first->format('t'));
+            $next = $first->setDate((int)$first->format('Y'), (int)$first->format('n'), $day)
+                ->setTime((int)$local->format('H'), (int)$local->format('i'), (int)$local->format('s'));
+        }
+        return $next->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s');
+    }
+
+    /** After a successful recurring send, queue the next occurrence (exactly once: only the claim holder reaches here). */
+    private function spawnNextScheduledOccurrence(array $sch): void
+    {
+        $nextUtc = self::nextOccurrenceUtc($sch);
+        if ($nextUtc === null) return;
+        $count = (int)($sch['recurrence_count'] ?? 0) + 1;
+        if ($count > 366) return; // hard safety cap for open-ended repeats
+        $until = trim((string)($sch['recurrence_until'] ?? ''));
+        if ($until !== '') {
+            try {
+                $tz = new DateTimeZone((string)($sch['timezone'] ?? 'Asia/Manila'));
+                $nextWallDate = (new DateTimeImmutable($nextUtc, new DateTimeZone('UTC')))->setTimezone($tz)->format('Y-m-d');
+            } catch (Throwable) { return; }
+            if ($nextWallDate > $until) return;
+        }
+        $qmarks = implode(',', array_fill(0, 13, '?'));
+        $this->pdo()->prepare(
+            "INSERT INTO scheduled_messages(app_user_id, conversation_id, sms_number_id, to_number, body, media_id, send_type, run_at_utc, timezone, recurrence, recurrence_until, recurrence_count, recurrence_anchor_day)
+             VALUES({$qmarks})"
+        )->execute([
+            $sch['app_user_id'], $sch['conversation_id'], $sch['sms_number_id'], $sch['to_number'], $sch['body'],
+            $sch['media_id'], $sch['send_type'], $nextUtc, $sch['timezone'],
+            $sch['recurrence'], $sch['recurrence_until'] ?: null, $count, $sch['recurrence_anchor_day'] ?? 0,
         ]);
     }
 

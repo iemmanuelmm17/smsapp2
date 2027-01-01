@@ -15,7 +15,7 @@ function route_request_admin(array $svc, array $user, string $method, string $pa
 
     // ---- Admin user management ----
     if ($path === 'api/admin/users' && $method === 'GET') {
-        $rows = $pdo->query("SELECT id, email, display_name, role, is_active, timezone, created_at, last_login_at FROM users ORDER BY role DESC, email")->fetchAll();
+        $rows = $pdo->query("SELECT id, email, display_name, role, is_active, timezone, time_format, created_at, last_login_at FROM users ORDER BY role DESC, email")->fetchAll();
         $out = [];
         foreach ($rows as $u) {
             $s = $pdo->prepare("SELECT sn.id, sn.number_e164, sn.label FROM user_sms_numbers usn JOIN sms_numbers sn ON sn.id=usn.sms_number_id WHERE usn.app_user_id=?");
@@ -27,6 +27,7 @@ function route_request_admin(array $svc, array $user, string $method, string $pa
             $out[] = [
                 'id' => (int)$u['id'], 'email' => $u['email'], 'display_name' => $u['display_name'],
                 'role' => $u['role'], 'is_active' => (bool)$u['is_active'], 'timezone' => $u['timezone'],
+                'time_format' => (($u['time_format'] ?? '12') === '24' ? '24' : '12'),
                 'created_at' => $u['created_at'], 'last_login_at' => $u['last_login_at'],
                 'sms_numbers' => array_map(fn($n) => $n['label'] !== '' ? $n['label'] . ' (' . $n['number_e164'] . ')' : $n['number_e164'], $nums),
                 'sms_number_ids' => array_map(fn($n) => (int)$n['id'], $nums),
@@ -67,6 +68,7 @@ function route_request_admin(array $svc, array $user, string $method, string $pa
             }
             $sets = [];
             foreach (['display_name', 'timezone', 'role'] as $f) if (isset($b[$f])) $sets[$f] = (string)$b[$f];
+            if (isset($b['time_format'])) $sets['time_format'] = ((string)$b['time_format'] === '24' || (string)$b['time_format'] === 'h23') ? '24' : '12';
             if (isset($b['is_active'])) $sets['is_active'] = $b['is_active'] ? 1 : 0;
             if ($sets) {
                 $sql = implode(', ', array_map(fn($k) => "$k=?", array_keys($sets)));

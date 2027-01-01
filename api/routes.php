@@ -12,6 +12,7 @@ function r_user_public(array $u): array
     return [
         'id' => (int)$u['id'], 'email' => $u['email'], 'display_name' => $u['display_name'],
         'role' => $u['role'], 'timezone' => $u['timezone'] ?? 'Asia/Manila',
+        'time_format' => (($u['time_format'] ?? '12') === '24' ? '24' : '12'),
         'browser_notifications' => (bool)($u['browser_notifications'] ?? 0),
     ];
 }
@@ -55,6 +56,7 @@ function r_serialize_message(App $app, array $m, ?string $convRemoteName = null)
         'status' => $m['status_norm'], 'status_raw' => $m['status_raw'],
         'media' => $media, 'from_number' => $m['from_number'], 'to_number' => $m['to_number'],
         'sent_at' => $m['sent_at'], 'sent_by' => $sentBy,
+        'delivered_at' => $m['delivered_at'] ?? null, 'read_at' => $m['read_at'] ?? null,
         'segments' => (int)$m['segments'], 'encoding' => $m['encoding'],
     ];
 }
@@ -440,6 +442,12 @@ function route_request(array $svc, string $method, string $path): void
             catch (Throwable) { r_err($app, 'That timezone isn’t recognised.'); return; }
         }
         if (isset($b['browser_notifications'])) $sets['browser_notifications'] = $b['browser_notifications'] ? 1 : 0;
+        if (isset($b['time_format'])) {
+            $tf = (string)$b['time_format'];
+            if (in_array($tf, ['24', 'h23'], true)) $sets['time_format'] = '24';
+            elseif (in_array($tf, ['12', 'h12'], true)) $sets['time_format'] = '12';
+            else { r_err($app, 'Please choose a 12-hour or 24-hour clock.'); return; }
+        }
         if ($sets) {
             $sql = implode(', ', array_map(fn($k) => "$k=?", array_keys($sets)));
             $pdo->prepare("UPDATE users SET $sql WHERE id=?")->execute([...array_values($sets), $user['id']]);

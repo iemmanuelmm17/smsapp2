@@ -8,7 +8,7 @@ import Inbox, { NewMessageModal } from './Inbox';
 import { ContactsPage, BulkPage, AutoRepliesPage, ScheduledPage, DashboardPage, TemplatesPage, PreferencesPage, SearchPage } from './pages';
 import AdminPage from './Admin';
 import { ErrorBoundary, SpinnerBlock, ToastHost, friendlyError, toast } from './components';
-import { timeAgo } from './util';
+import { setDateTimeDefaults, timeAgo } from './util';
 
 interface MeResp { user: User; csrf_token?: string; unread_count?: number; notification_count?: number; is_admin?: boolean }
 
@@ -54,6 +54,11 @@ export default function App() {
   }, []);
 
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+
+  // Keep all date/time helpers in sync with the signed-in user's settings.
+  useEffect(() => {
+    if (user) setDateTimeDefaults(user.timezone, user.time_format === '24' ? 'h23' : 'h12');
+  }, [user?.timezone, user?.time_format]);
 
   const refreshNumbers = useCallback(async () => {
     try {
@@ -153,6 +158,7 @@ export default function App() {
   const ctx: AppContextValue = {
     user: user as User, config, numbers, refreshTick, bumpRefresh, go, openConversation,
     composeNew, logout, theme, toggleTheme, setUser, refreshNumbers,
+    timeFormat: user?.time_format ?? '12', hourCycle: user?.time_format === '24' ? 'h23' : 'h12',
   };
 
   if (booting) {

@@ -131,6 +131,10 @@ final class MessagingService
         $sentAt = Util::normalizeTimestamp((string)($ns['timestamp'] ?? '')) ?? Util::nowUtc();
         $statusRaw = (string)($ns['status'] ?? '');
         $statusNorm = self::normalizeStatus($statusRaw);
+        // First time NetSapiens *reported* delivered/read (observed time, UTC).
+        $reportedAt = Util::nowUtc();
+        $deliveredAt = $statusNorm === 'delivered' ? $reportedAt : null;
+        $readAt = stripos($statusRaw, 'read') !== false ? $reportedAt : null;
         $mediaType = (string)($ns['media-type'] ?? $ns['media_type'] ?? '');
         $mediaSize = (int)($ns['media-size'] ?? $ns['media_size'] ?? 0);
         $fromNumber = Util::toE164(Util::nsNumber((string)($ns['from-number'] ?? '')) ? '+' . Util::nsNumber((string)($ns['from-number'])) : null) ?? '';
@@ -154,9 +158,10 @@ final class MessagingService
                 $this->pdo()->prepare(
                     "UPDATE messages SET status_raw=?, status_norm=?, body=CASE WHEN body='' THEN ? ELSE body END,
                      media_type=CASE WHEN media_type='' THEN ? ELSE media_type END,
-                     media_size=CASE WHEN media_size=0 THEN ? ELSE media_size END
+                     media_size=CASE WHEN media_size=0 THEN ? ELSE media_size END,
+                     delivered_at=COALESCE(delivered_at, ?), read_at=COALESCE(read_at, ?)
                      WHERE id=?"
-                )->execute([$statusRaw, $statusNorm, $body, $mediaType, $mediaSize, $existing['id']]);
+                )->execute([$statusRaw, $statusNorm, $body, $mediaType, $mediaSize, $deliveredAt, $readAt, $existing['id']]);
                 $this->ftsSync((int)$existing['id']);
                 $this->touchConversation($conversationId);
                 return (int)$existing['id'];
@@ -176,8 +181,9 @@ final class MessagingService
                 $mediaMatch = $mediaType !== '' && (int)$cand['media_size'] > 0 && (int)$cand['media_size'] === $mediaSize;
                 if ($bodyMatch || $mediaMatch) {
                     $this->pdo()->prepare(
-                        "UPDATE messages SET ns_message_id=?, status_raw=?, status_norm=?, sent_at=? WHERE id=?"
-                    )->execute([$nsId, $statusRaw, $statusNorm, $sentAt, $cand['id']]);
+                        "UPDATE messages SET ns_message_id=?, status_raw=?, status_norm=?, sent_at=?
+                         , delivered_at=COALESCE(delivered_at, ?), read_at=COALESCE(read_at, ?) WHERE id=?"
+                    )->execute([$nsId, $statusRaw, $statusNorm, $sentAt, $deliveredAt, $readAt, $cand['id']]);
                     $this->touchConversation($conversationId);
                     return (int)$cand['id'];
                 }
@@ -188,12 +194,12 @@ final class MessagingService
         $mediaId = $this->extractInlineMedia($ns, $mediaType);
         $this->pdo()->prepare(
             "INSERT INTO messages(conversation_id, ns_message_id, direction, type, body, status_raw, status_norm,
-              media_id, media_type, media_size, from_number, to_number, from_ns_user_id, segments, encoding, sent_at)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+              media_id, media_type, media_size, from_number, to_number, from_ns_user_id, segments, encoding, sent_at, delivered_at, read_at)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         )->execute([
             $conversationId, $nsId, $direction, $type, $body, $statusRaw, $statusNorm,
             $mediaId, $mediaType, $mediaSize, $fromNumber, $toNumber, $fromNsUserId,
-            $segments['segments'], $segments['encoding'], $sentAt,
+            $segments['segments'], $segments['encoding'], $sentAt, $deliveredAt, $readAt,
         ]);
         $id = (int)$this->pdo()->lastInsertId();
         $this->ftsSync($id);

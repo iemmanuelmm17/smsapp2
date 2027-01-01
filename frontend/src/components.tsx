@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { bytesLabel, countSegments } from './util';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { bytesLabel, checkScheduledWall, countSegments, fmtDateTime, schedulePresets } from './util';
 import { ApiError } from './api';
 import type { MediaRef } from './api';
 
@@ -212,4 +212,41 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     }
     return this.props.children;
   }
+}
+
+// ---------- Scheduling helpers ----------
+export function SchedulePresets({ value, onChange, timezone }: { value: string; onChange: (v: string) => void; timezone: string }) {
+  const presets = useMemo(() => schedulePresets(timezone), [timezone]);
+  return (
+    <div className="preset-row" role="group" aria-label="Quick schedule times">
+      {presets.map((p) => (
+        <button
+          key={p.id} type="button"
+          className={`tool-chip preset-chip ${value === p.value ? 'active' : ''}`}
+          disabled={p.disabled}
+          title={p.disabled ? 'That time has already passed today' : p.label}
+          aria-pressed={value === p.value}
+          onClick={() => onChange(p.value)}
+        >🕐 {p.label}</button>
+      ))}
+    </div>
+  );
+}
+
+export function ScheduleTimeWarning({ wall, timezone, userTimezone }: { wall: string; timezone: string; userTimezone?: string }) {
+  const check = useMemo(() => (wall ? checkScheduledWall(wall, timezone) : null), [wall, timezone]);
+  if (!wall || !check) return null;
+  if (check.past) {
+    return <p className="field-hint warn-text" role="alert">⚠️ That time has already passed in {timezone}. Please choose a future time.</p>;
+  }
+  if (check.gap) {
+    return <p className="field-hint warn-text" role="alert">⚠️ That clock time doesn’t exist in {timezone} — clocks jump forward that day (daylight saving). Please pick a time after the jump.</p>;
+  }
+  return (
+    <p className="field-hint">
+      🕐 Sends in <strong>{timezone}</strong>{check.offsetLabel ? ` (${check.offsetLabel})` : ''}
+      {userTimezone && userTimezone !== timezone && check.utcIso ? <> — your time: <strong>{fmtDateTime(check.utcIso, userTimezone)}</strong></> : null}.
+      Daylight-saving changes are handled automatically{check.ambiguous ? ' — this time occurs twice that day; we’ll use the first one' : ''}.
+    </p>
+  );
 }
