@@ -1,0 +1,20 @@
+# Secrets — never commit the real .env
+.env
+
+# Local database & runtime files (created on the server)
+data/app.sqlite
+data/app.sqlite-*
+data/emails/
+data/media/
+data/*.log
+
+# Frontend build inputs (the BUILT app in public/ IS committed on purpose,
+# so XAMPP works without Node.js; rebuild with: npm --prefix frontend run build)
+frontend/node_modules/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
