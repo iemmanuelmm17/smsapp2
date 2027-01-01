@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { bytesLabel, countSegments } from './util';
+import { ApiError } from './api';
 import type { MediaRef } from './api';
 
 // ---------- Toasts ----------
@@ -33,9 +34,11 @@ export function ToastHost() {
   );
 }
 
-/** Friendly error text for caught ApiErrors (never raw codes). */
+/** Friendly error text for caught ApiErrors (never raw codes or JS runtime errors). */
 export function friendlyError(e: unknown, fallback = 'Something went wrong just now. Please try again.'): string {
-  if (e instanceof Error && e.message) return e.message;
+  if (e instanceof ApiError) return e.message || fallback;
+  if (e instanceof TypeError) return fallback; // e.g. "Cannot read properties of undefined..."
+  if (e instanceof Error && e.message && !/cannot read propert|reading '|is not an object|undefined is not/i.test(e.message)) return e.message;
   return fallback;
 }
 
@@ -187,4 +190,26 @@ export function StatusIcon({ status, onRetry }: { status: string; onRetry?: () =
     return <span className="status-sending" title="Accepted by the carrier — waiting for a delivery report">🕐 Sending…</span>;
   }
   return <span className="status-unknown">Sent</span>;
+}
+
+/** Safety net: a rendering crash shows a friendly reload prompt, not a blank page. */
+export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { failed: false };
+  }
+  static getDerivedStateFromError(): { failed: boolean } { return { failed: true }; }
+  render(): React.ReactNode {
+    if (this.state.failed) {
+      return (
+        <div className="empty-state">
+          <div className="empty-icon" aria-hidden="true">⚠️</div>
+          <h3>Something didn’t load properly</h3>
+          <p>Please reload the page. If it keeps happening, hard-refresh with Ctrl+F5.</p>
+          <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>Reload page</button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }

@@ -45,6 +45,12 @@ export async function apiFetch<T = unknown>(path: string, init: RequestInit = {}
     const message = typeof payload.error === 'string' ? payload.error : 'Something went wrong. Please try again.';
     throw new ApiError(message, res.status, typeof payload.ref === 'string' ? payload.ref : undefined);
   }
+  if (json === null && text.trim() !== '') {
+    // A 200 response that is not JSON means something served a web page
+    // instead of API data (wrong proxy target / backend not running / SPA
+    // fallback). Fail friendly instead of letting callers crash on missing fields.
+    throw new ApiError('The server didn’t respond as expected. Please make sure the backend is running (php -S 127.0.0.1:8000 index.php) or open the XAMPP URL directly, then try again.', res.status);
+  }
   if (payload && typeof payload === 'object' && 'data' in payload) return payload.data as T;
   return payload as T;
 }
@@ -73,6 +79,23 @@ export async function downloadFile(path: string, filename: string): Promise<void
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/** Validate/normalize a user object from the API; null if it isn't a usable user. */
+export function normalizeUser(u: unknown): User | null {
+  if (!u || typeof u !== 'object') return null;
+  const r = u as Record<string, unknown>;
+  const id = Number(r.id ?? 0);
+  const email = typeof r.email === 'string' ? r.email : '';
+  if (!id || !email) return null;
+  return {
+    id,
+    email,
+    display_name: typeof r.display_name === 'string' ? r.display_name : '',
+    role: typeof r.role === 'string' && r.role ? r.role : 'user',
+    timezone: typeof r.timezone === 'string' && r.timezone ? r.timezone : 'Asia/Manila',
+    browser_notifications: !!r.browser_notifications,
+  };
 }
 
 // ---------- Types ----------

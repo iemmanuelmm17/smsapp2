@@ -58,7 +58,7 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
   const [mediaMode, setMediaMode] = useState<'mms' | 'media_now'>('media_now');
   const [schedule, setSchedule] = useState(false);
   const [runAt, setRunAt] = useState('');
-  const [runTz, setRunTz] = useState(app.user.timezone || 'Asia/Manila');
+  const [runTz, setRunTz] = useState(app.user?.timezone || 'Asia/Manila');
   const [busy, setBusy] = useState(false);
   const [toError, setToError] = useState('');
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -295,7 +295,7 @@ export function Composer({ conversationId, fixedFromId, fixedTo, fixedName, init
           </Field>
           <Field label="Timezone">
             <select value={runTz} onChange={(e) => setRunTz(e.target.value)} aria-label="Scheduled timezone">
-              {tzOptions(app.user.timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+              {tzOptions(app.user?.timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
             </select>
           </Field>
           <span className="help-text">We’ll send it automatically at that time, once.</span>

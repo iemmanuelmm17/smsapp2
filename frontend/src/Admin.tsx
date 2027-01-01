@@ -547,7 +547,7 @@ function TestTools() {
   const [subsErr, setSubsErr] = useState('');
   const [subsBusy, setSubsBusy] = useState('');
   // email
-  const [emailTo, setEmailTo] = useState(app.user.email || '');
+  const [emailTo, setEmailTo] = useState(app.user?.email || '');
   const [busyKey, setBusyKey] = useState('');
 
   const wrap = async (key: string, fn: () => Promise<void>) => {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, apiUrl, setCsrf } from './api';
+import { api, apiUrl, normalizeUser, setCsrf } from './api';
 import type { AppConfig, NotificationItem, SmsNumber, User } from './api';
 import { AppCtx } from './context';
 import type { AppContextValue, ComposePreset } from './context';
@@ -7,7 +7,7 @@ import Login from './Login';
 import Inbox, { NewMessageModal } from './Inbox';
 import { ContactsPage, BulkPage, AutoRepliesPage, ScheduledPage, DashboardPage, TemplatesPage, PreferencesPage, SearchPage } from './pages';
 import AdminPage from './Admin';
-import { SpinnerBlock, ToastHost, friendlyError, toast } from './components';
+import { ErrorBoundary, SpinnerBlock, ToastHost, friendlyError, toast } from './components';
 import { timeAgo } from './util';
 
 interface MeResp { user: User; csrf_token?: string; unread_count?: number; notification_count?: number; is_admin?: boolean }
@@ -65,7 +65,9 @@ export default function App() {
   const loadMe = useCallback(async () => {
     const res = await api.get<MeResp>('api/auth/me');
     if (res.csrf_token) setCsrf(res.csrf_token);
-    setUser(res.user);
+    const me = normalizeUser(res.user);
+    if (!me) { setUser(null); return res; }
+    setUser(me);
     setUnreadCount(res.unread_count ?? 0);
     return res;
   }, []);
@@ -142,7 +144,9 @@ export default function App() {
   }, [go]);
 
   const onLoggedIn = useCallback((u: User) => {
-    setUser(u);
+    const normalized = normalizeUser(u);
+    if (!normalized) return;
+    setUser(normalized);
     if (!window.location.hash || window.location.hash === '#/reset') go('/inbox');
   }, [go]);
 
@@ -240,6 +244,7 @@ export default function App() {
           </div>
 
           <main className="page-scroll" key={`${route.route}-${user.id}`}>
+            <ErrorBoundary key={`err-${route.route}`}>
             {route.route === 'contacts' && <ContactsPage />}
             {route.route === 'bulk' && featureOn('bulk') && <BulkPage />}
             {route.route === 'auto' && featureOn('auto_replies') && <AutoRepliesPage />}
@@ -256,6 +261,7 @@ export default function App() {
             {route.route === 'auto' && !featureOn('auto_replies') && <FeatureOff name="Auto-replies" />}
             {route.route === 'scheduled' && !featureOn('scheduled') && <FeatureOff name="Scheduled sending" />}
             {route.route === 'admin' && !isAdmin && <FeatureOff name="Administration" />}
+            </ErrorBoundary>
           </main>
         </div>
       </div>

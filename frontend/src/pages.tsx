@@ -38,7 +38,7 @@ export function DashboardPage() {
       <div className="page-head">
         <div>
           <h1>📊 Dashboard</h1>
-          <p className="sub">Your numbers at a glance{app.user.role === 'super_admin' ? ' (all numbers — for a system overview see Admin)' : ''}.</p>
+          <p className="sub">Your numbers at a glance{app.user?.role === 'super_admin' ? ' (all numbers — for a system overview see Admin)' : ''}.</p>
         </div>
         <div className="page-head-actions">
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => { const t = new Date().toISOString().slice(0, 10); const f = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10); setFrom(f); setTo(t); }}>Last 7 days</button>
@@ -596,12 +596,12 @@ export function AutoRepliesPage() {
   const [rules, setRules] = useState<AutoRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<AutoRule | 'new' | null>(null);
-  const [form, setForm] = useState<RuleForm>({ name: '', message: '', enabled: true, priority: 100, start_date: '', end_date: '', all_day: true, time_start: '', time_end: '', days: [], timezone: app.user.timezone || 'Asia/Manila', sms_number_id: app.numbers[0]?.id ?? 0 });
+  const [form, setForm] = useState<RuleForm>({ name: '', message: '', enabled: true, priority: 100, start_date: '', end_date: '', all_day: true, time_start: '', time_end: '', days: [], timezone: app.user?.timezone || 'Asia/Manila', sms_number_id: app.numbers[0]?.id ?? 0 });
   const [busy, setBusy] = useState(false);
   // Tester
   const [tNumber, setTNumber] = useState<number>(app.numbers[0]?.id ?? 0);
   const [tWhen, setTWhen] = useState('');
-  const [tTz, setTTz] = useState(app.user.timezone || 'Asia/Manila');
+  const [tTz, setTTz] = useState(app.user?.timezone || 'Asia/Manila');
   const [tPhone, setTPhone] = useState('');
   const [tResult, setTResult] = useState<{ would_fire: boolean; rule: { name: string; message: string } | null; reason?: string; evaluated_local?: string } | null>(null);
 
@@ -616,7 +616,7 @@ export function AutoRepliesPage() {
   useEffect(() => { void load(); }, [load]);
 
   const openNew = () => {
-    setForm({ name: '', message: '', enabled: true, priority: 100, start_date: '', end_date: '', all_day: true, time_start: '', time_end: '', days: [], timezone: app.user.timezone || 'Asia/Manila', sms_number_id: numberFilter ? Number(numberFilter) : (app.numbers[0]?.id ?? 0) });
+    setForm({ name: '', message: '', enabled: true, priority: 100, start_date: '', end_date: '', all_day: true, time_start: '', time_end: '', days: [], timezone: app.user?.timezone || 'Asia/Manila', sms_number_id: numberFilter ? Number(numberFilter) : (app.numbers[0]?.id ?? 0) });
     setEditing('new');
   };
   const openEdit = (r: AutoRule) => {
@@ -746,7 +746,7 @@ export function AutoRepliesPage() {
           <Field label="Date & time"><input type="datetime-local" value={tWhen} onChange={(e) => setTWhen(e.target.value)} /></Field>
           <Field label="Timezone">
             <select value={tTz} onChange={(e) => setTTz(e.target.value)} aria-label="Tester timezone">
-              {tzOptions(app.user.timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
+              {tzOptions(app.user?.timezone).map((tz) => <option key={tz} value={tz}>{tz}</option>)}
             </select>
           </Field>
           <Field label="From number (optional)" hint="Lets us check cooldowns, blocks and opt-outs for that sender.">
@@ -834,7 +834,7 @@ export function ScheduledPage() {
   const [editing, setEditing] = useState<Scheduled | null>(null);
   const [editBody, setEditBody] = useState('');
   const [editWhen, setEditWhen] = useState('');
-  const [editTz, setEditTz] = useState(app.user.timezone || 'Asia/Manila');
+  const [editTz, setEditTz] = useState(app.user?.timezone || 'Asia/Manila');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -956,7 +956,7 @@ export function ScheduledPage() {
 // ---------------- Templates ----------------
 export function TemplatesPage() {
   const app = useApp();
-  const isAdmin = app.user.role === 'super_admin';
+  const isAdmin = app.user?.role === 'super_admin';
   const [list, setList] = useState<Template[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Template | 'new' | null>(null);
@@ -1054,9 +1054,9 @@ export function TemplatesPage() {
 // ---------------- Preferences ----------------
 export function PreferencesPage() {
   const app = useApp();
-  const [displayName, setDisplayName] = useState(app.user.display_name || '');
-  const [timezone, setTimezone] = useState(app.user.timezone || 'Asia/Manila');
-  const [browserNotif, setBrowserNotif] = useState(!!app.user.browser_notifications);
+  const [displayName, setDisplayName] = useState(app.user?.display_name || '');
+  const [timezone, setTimezone] = useState(app.user?.timezone || 'Asia/Manila');
+  const [browserNotif, setBrowserNotif] = useState(!!app.user?.browser_notifications);
   const [emailPrefs, setEmailPrefs] = useState<Record<number, boolean>>({});
   const [curPass, setCurPass] = useState('');
   const [newPass, setNewPass] = useState('');
@@ -1111,7 +1111,7 @@ export function PreferencesPage() {
       <div className="page-head">
         <div>
           <h1>⚙️ Preferences</h1>
-          <p className="sub">Signed in as {app.user.email}.</p>
+          <p className="sub">Signed in as {app.user?.email}.</p>
         </div>
       </div>
 

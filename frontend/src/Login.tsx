@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { api, setCsrf } from './api';
+import { api, normalizeUser, setCsrf } from './api';
 import type { User } from './api';
 import { friendlyError, toast } from './components';
 
@@ -28,8 +28,13 @@ export default function Login({ appName, appTagline, onLoggedIn }: {
     try {
       const res = await api.post<LoginDest>('api/auth/login', { email: email.trim(), password });
       if (res.csrf_token) setCsrf(res.csrf_token);
-      toast(`Welcome back${res.user.display_name ? ', ' + res.user.display_name.split(' ')[0] : ''}!`, 'success');
-      onLoggedIn(res.user);
+      const loggedInUser = normalizeUser(res.user);
+      if (!loggedInUser) {
+        setError('We couldn’t sign you in because the server responded unexpectedly. Please make sure the backend is running (see README) and try again.');
+        return;
+      }
+      toast(`Welcome back${loggedInUser.display_name ? ', ' + loggedInUser.display_name.split(' ')[0] : ''}!`, 'success');
+      onLoggedIn(loggedInUser);
     } catch (err) {
       setError(friendlyError(err, 'We couldn’t sign you in. Please check your email and password.'));
     } finally { setBusy(false); }
