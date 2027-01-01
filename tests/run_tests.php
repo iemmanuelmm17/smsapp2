@@ -89,7 +89,7 @@ final class FakeNs
             }
             if ($method === 'GET' && $path === '/domains') return ['status' => 200, 'body' => [['domain' => 'test.example', 'description' => 'Test domain']], 'raw' => '[]'];
             if ($method === 'GET' && str_ends_with($path, '/users')) return ['status' => 200, 'body' => [['user' => '1000', 'first-name' => 'Test', 'last-name' => 'User', 'email' => 'nsuser@test.example']], 'raw' => '[]'];
-            if ($method === 'GET' && $path === '/smsnumbers') return ['status' => 200, 'body' => [['number' => '639171111111', 'application' => 'user', 'domain' => 'test.example', 'carrier' => 'FakeTel', 'dest' => '1000', 'mms-capable' => true]], 'raw' => '[]'];
+            if ($method === 'GET' && $path === '/smsnumbers') return ['status' => 200, 'body' => [['number' => '639171111111', 'application' => 'user', 'domain' => 'test.example', 'carrier' => 'FakeTel', 'dest' => '1000', 'mms-capable' => true], ['number' => '639179999999', 'application' => 'user', 'domain' => 'test.example', 'carrier' => 'FakeTel', 'dest' => '1000@test.example', 'mms-capable' => true]], 'raw' => '[]'];
             if ($method === 'GET' && $path === '/subscriptions') return ['status' => 200, 'body' => [], 'raw' => '[]'];
             if ($method === 'GET' && str_contains($path, '/contacts')) return ['status' => 200, 'body' => [], 'raw' => '[]'];
             return ['status' => 200, 'body' => [], 'raw' => '[]'];
@@ -458,6 +458,10 @@ if ($app->db->ftsAvailable) {
 // ---------- Sync reference (fake) ----------
 $stats = $sync->syncReferenceData();
 ok(($stats['domains'] ?? 0) >= 1 && ($stats['numbers'] ?? 0) >= 1, 'reference sync upserts domains/numbers');
+eq((int)$pdo->query("SELECT ns_user_id FROM sms_numbers WHERE number_e164='+639179999999'")->fetchColumn(), 501, 'sync links number whose dest is user@domain form to the short-form NS user');
+$resolveTest = $number1; $resolveTest['ns_user_id'] = null; $resolveTest['dest'] = '1000@test.example';
+$resolvedRow = $sender->resolveNsUserForNumber($resolveTest);
+ok($resolvedRow !== null && (int)$resolvedRow['id'] === 501, 'send resolution tolerates user@domain dest when ns_user_id is unset');
 $threadStats = $sync->syncNsUser(501, true);
 ok(($threadStats['sessions'] ?? 0) >= 1, 'thread sync ingests sessions');
 $convAfter = $pdo->query("SELECT history_complete FROM conversations WHERE sms_number_id=601 AND remote_number='+639173333333'")->fetchColumn();

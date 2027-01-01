@@ -50,14 +50,19 @@ final class SendService
             $r = $s->fetch();
             if ($r) return $r;
         }
-        if (!empty($smsNumber['domain_id']) && $smsNumber['dest'] !== '') {
+        if (!empty($smsNumber['domain_id']) && ($smsNumber['dest'] ?? '') !== '') {
             $s = $this->pdo()->prepare(
                 "SELECT nu.*, nd.domain AS domain_name FROM ns_users nu JOIN ns_domains nd ON nd.id=nu.domain_id
                  WHERE nd.id=? AND nu.ns_user=?"
             );
-            $s->execute([$smsNumber['domain_id'], $smsNumber['dest']]);
-            $r = $s->fetch();
-            if ($r) return $r;
+            $candidates = [(string)$smsNumber['dest']];
+            $short = Util::nsUserKey((string)$smsNumber['dest']);
+            if ($short !== '' && $short !== $candidates[0]) $candidates[] = $short;
+            foreach ($candidates as $cand) {
+                $s->execute([$smsNumber['domain_id'], $cand]);
+                $r = $s->fetch();
+                if ($r) return $r;
+            }
         }
         return null;
     }

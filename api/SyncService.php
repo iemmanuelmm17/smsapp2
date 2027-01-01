@@ -50,13 +50,32 @@ final class SyncService
                 $this->app->logger->log('error', null, 'sync_users', "Could not list users for a domain.", $e, ['domain' => $dom['domain']]);
             }
         }
-        // Back-fill number ownership where we now know the NS user.
-        $this->pdo()->exec(
-            "UPDATE sms_numbers SET ns_user_id = (SELECT nu.id FROM ns_users nu JOIN ns_domains nd ON nd.id=nu.domain_id
-              WHERE nd.id=sms_numbers.domain_id AND nu.ns_user=sms_numbers.dest)
-             WHERE ns_user_id IS NULL AND dest<>''"
-        );
+        // Back-fill number ownership where we now know the NS user (tolerates
+        // dest reported as 'user@domain' vs the short form stored in ns_users).
+        $unlinked = $this->pdo()->query("SELECT id, domain_id, dest FROM sms_numbers WHERE ns_user_id IS NULL AND dest<>'' AND domain_id IS NOT NULL")->fetchAll();
+        if ($unlinked) {
+            $updNum = $this->pdo()->prepare("UPDATE sms_numbers SET ns_user_id=?, updated_at=datetime('now') WHERE id=?");
+            foreach ($unlinked as $row) {
+                $uid = $this->nsUserIdForDest((int)$row['domain_id'], (string)$row['dest']);
+                if ($uid) $updNum->execute([$uid, $row['id']]);
+            }
+        }
         return $stats;
+    }
+
+    /** Resolve the local ns_users id for a number's NS `dest`, tolerating 'user@domain' vs 'user'. */
+    private function nsUserIdForDest(int $domainId, string $dest): ?int
+    {
+        $candidates = [$dest];
+        $short = Util::nsUserKey($dest);
+        if ($short !== '' && $short !== $dest) $candidates[] = $short;
+        $s = $this->pdo()->prepare("SELECT id FROM ns_users WHERE domain_id=? AND ns_user=?");
+        foreach ($candidates as $cand) {
+            $s->execute([$domainId, $cand]);
+            $id = $s->fetchColumn();
+            if ($id) return (int)$id;
+        }
+        return null;
     }
 
     public function upsertDomain(string $domain, string $description = ''): int
@@ -84,12 +103,7 @@ final class SyncService
             if (!$domainId) $domainId = $this->upsertDomain($domainName);
         }
         $dest = (string)($n['dest'] ?? '');
-        $nsUserId = null;
-        if ($domainId && $dest !== '') {
-            $s = $this->pdo()->prepare("SELECT id FROM ns_users WHERE domain_id=? AND ns_user=?");
-            $s->execute([$domainId, $dest]);
-            $nsUserId = $s->fetchColumn() ?: null;
-        }
+        $nsUserId = ($domainId && $dest !== '') ? $this->nsUserIdForDest((int)$domainId, $dest) : null;
         $mmsCapable = filter_var($n['mms-capable'] ?? $n['mms_capable'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
         $groupCapable = filter_var($n['group-mms-capable'] ?? $n['group_mms_capable'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
         $this->pdo()->prepare(

@@ -39,7 +39,7 @@ function route_request_part2(array $svc, array $user, string $method, string $pa
         if (!$number) return ['ok' => false, 'error' => 'Sending number not found.', 'status' => 404];
         $nsUser = $sender->resolveNsUserForNumber($number);
         if (!$nsUser) return ['ok' => false, 'error' => 'This number isn’t fully set up yet. Please ask your administrator to link it.', 'status' => 200];
-        if (!$sender->userCanUseNsUser($user, (int)$nsUser['id'])) return ['ok' => false, 'error' => 'Your account isn’t linked to the sending account for this number yet.', 'status' => 403];
+        if (!$sender->userCanUseNsUser($user, (int)$nsUser['id']) && !$app->canUseNumber($user, (int)$number['id'])) return ['ok' => false, 'error' => 'You can’t send from this number with your account yet. Please ask your administrator to assign it to you.', 'status' => 403];
         return ['ok' => true, 'number' => $number, 'ns_user' => $nsUser, 'conversation_id' => $convId, 'to' => $toE164];
     };
 

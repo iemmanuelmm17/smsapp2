@@ -90,6 +90,14 @@ final class Util
     }
 
     /** Digits-only form NetSapiens expects for destination / from-number. */
+    /** Short form of an NS user id/dest ('1000@test.example' -> '1000'). NS reports user ids in both forms. */
+    public static function nsUserKey(string $dest): string
+    {
+        $dest = trim($dest);
+        $at = strpos($dest, '@');
+        return $at === false ? $dest : substr($dest, 0, $at);
+    }
+
     public static function nsNumber(?string $e164): ?string
     {
         if ($e164 === null) return null;

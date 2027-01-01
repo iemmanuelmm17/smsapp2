@@ -382,6 +382,16 @@ ok((data($r)['total'] ?? 0) === 1, 'ns numbers search matches number digits');
 $r = call('GET', 'api/admin/ns/users?q=1000', null, $tokAdmin);
 ok((data($r)['total'] ?? 0) >= 1, 'ns users search works with envelope');
 
+// Send gate: app user assigned the NUMBER (but not linked to its NS user) can send
+$svcG = freshSvc();
+$pdoG = $svcG['app']->pdo;
+$pdoG->prepare("INSERT INTO ns_users(id, domain_id, ns_user, display_name) VALUES(502, ?, '2000', 'Second User')")->execute([$domainId]);
+$pdoG->prepare("INSERT INTO sms_numbers(id, number_e164, domain_id, ns_user_id, carrier, mms_capable, dest) VALUES(607, '+639176666666', ?, 502, 'Fake', 1, '2000')")->execute([$domainId]);
+$pdoG->prepare("INSERT INTO user_sms_numbers(app_user_id, sms_number_id) VALUES(?,607)")->execute([$userBId]);
+$postsBeforeGate = count($fake->messagePosts());
+$r = call('POST', 'api/messages/send-new', ['from_number_id' => 607, 'to_number' => '+639173333333', 'body' => 'number-assigned send'], $tokB);
+ok(($r['json']['error'] ?? '') === '' && count($fake->messagePosts()) > $postsBeforeGate, 'number-assigned app user can send without a direct NS-user link');
+
 @unlink($tmpFile); @unlink($csvFile); @unlink($bulkFile); @unlink($testDb);
 echo "\n=== routes: {$pass} passed, {$fail} failed ===\n";
 if ($failures) { echo "Failures:\n - " . implode("\n - ", $failures) . "\n"; }
